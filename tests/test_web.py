@@ -1,5 +1,6 @@
 """Tests for the agent web manager. Run: python3 -m unittest discover -s tests -v"""
 import importlib
+import tempfile
 import json
 import os
 import shutil
@@ -245,6 +246,37 @@ class LLMConfigTests(unittest.TestCase):
                            "GROQ_API_KEY": "g", "MISTRAL_API_KEY": "m"})
         self.assertEqual([c["name"] for c in cfg], ["groq", "mistral-ai"])
         self.assertTrue(any("openrouter" in e for e in load_config.last_errors))
+
+    def test_auto_detects_providers_with_keys(self):
+        from llm import load_config
+        cfg = load_config({"GROQ_API_KEY": "g", "GEMINI_API_KEY": "x"})
+        self.assertEqual([c["name"] for c in cfg], ["google-gemini", "groq"])  # catalog order
+        # anthropic is only auto-used when ARQ_MODEL is also set
+        self.assertIsNone(load_config({"ANTHROPIC_API_KEY": "sk"}))
+        cfg = load_config({"ANTHROPIC_API_KEY": "sk", "ARQ_MODEL": "m"})
+        self.assertEqual([c["name"] for c in cfg], ["anthropic"])
+
+    def test_dotenv_loads_without_overriding(self):
+        import os
+        import llm
+        d = Path(tempfile.mkdtemp())
+        env_file = d / ".env"
+        env_file.write_text('# comentário\nGROQ_API_KEY="from-file"\nexport MISTRAL_API_KEY=abc\nEMPTY=\nKEEP_ME=file\n')
+        os.environ["KEEP_ME"] = "real"
+        os.environ.pop("GROQ_API_KEY", None)
+        os.environ.pop("MISTRAL_API_KEY", None)
+        try:
+            loaded = llm.load_dotenv(env_file)
+            self.assertIn("GROQ_API_KEY", loaded)
+            self.assertEqual(os.environ["GROQ_API_KEY"], "from-file")
+            self.assertEqual(os.environ["MISTRAL_API_KEY"], "abc")
+            self.assertEqual(os.environ["KEEP_ME"], "real")
+            self.assertNotIn("EMPTY", os.environ)
+            self.assertEqual(llm.load_dotenv(d / "missing.env"), [])
+        finally:
+            for k in ("GROQ_API_KEY", "MISTRAL_API_KEY", "KEEP_ME"):
+                os.environ.pop(k, None)
+            shutil.rmtree(d, ignore_errors=True)
 
     def test_unknown_provider_is_reported(self):
         from llm import load_config

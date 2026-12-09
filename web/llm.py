@@ -8,7 +8,11 @@ Environment variables
 ---------------------
 ARQ_PROVIDER    one or more providers, comma-separated, tried in order:
                   anthropic | openai | <free provider slug>   (e.g. groq,openrouter)
-                Default: anthropic.
+                If unset, every provider that has its key configured is used,
+                in catalog order (anthropic/openai only if ARQ_MODEL is set).
+
+Keys can live in a `.env` file at the repository root (see .env.example); it is
+loaded at startup and never overrides variables already set in the environment.
 <KEY_ENV>       API key of each free provider (e.g. GROQ_API_KEY, OPENROUTER_API_KEY).
 ARQ_API_KEY     key for anthropic/openai (falls back to ANTHROPIC_API_KEY/OPENAI_API_KEY)
 ARQ_MODEL       model override. Required for anthropic/openai; optional for a single
@@ -35,6 +39,29 @@ BUILTIN = {
 
 class LLMError(RuntimeError):
     pass
+
+
+def load_dotenv(path):
+    """Load KEY=VALUE lines into os.environ without overriding existing variables."""
+    path = Path(path)
+    if not path.exists():
+        return []
+    loaded = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):]
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and value and key not in os.environ:
+            os.environ[key] = value
+            loaded.append(key)
+    return loaded
 
 
 def _catalog():
@@ -86,10 +113,14 @@ def load_config(env=None):
     ``load_config.last_errors`` so the UI can show them.
     """
     env = os.environ if env is None else env
-    raw = (env.get("ARQ_PROVIDER") or "anthropic").strip()
-    names = [n.strip().lower() for n in raw.split(",") if n.strip()]
+    raw = (env.get("ARQ_PROVIDER") or "").strip()
+    if raw:
+        names = [n.strip().lower() for n in raw.split(",") if n.strip()]
+    else:
+        names = auto_providers(env)
     if not names:
-        raise LLMError("ARQ_PROVIDER vazio")
+        load_config.last_errors = ["nenhuma chave de provedor encontrada (crie um arquivo .env, veja .env.example)"]
+        return None
     env = dict(env)
     env["ARQ_PROVIDER"] = ",".join(names)
     configs, errors = [], []
@@ -103,6 +134,19 @@ def load_config(env=None):
 
 
 load_config.last_errors = []
+
+
+def auto_providers(env):
+    """Providers whose key is present, in preference order (anthropic/openai need ARQ_MODEL)."""
+    names = []
+    for name in ("anthropic", "openai"):
+        spec = BUILTIN[name]
+        if (env.get("ARQ_API_KEY") or env.get(spec["key_env"])) and env.get("ARQ_MODEL"):
+            names.append(name)
+    for slug, prov in _catalog().items():
+        if env.get(prov["key_env"]):
+            names.append(slug)
+    return names
 
 
 def public_config(configs):

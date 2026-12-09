@@ -557,6 +557,9 @@ def main():
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
+    loaded = llm.load_dotenv(REPO / ".env")
+    if loaded:
+        print(f"Variáveis carregadas de .env: {', '.join(loaded)}")
     LLM_CONFIG = llm.load_config()
     reset_stale_runs()
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)

@@ -399,6 +399,14 @@ Testes: `python3 -m unittest discover -s tests -v`
 
 ## Provedores gratuitos (awesome-freellm-apis)
 
+### Configuração em um lugar só (recomendado)
+
+1. Copie `.env.example` para `.env` na raiz do projeto.
+2. Cole sua chave na variável do provedor (ex.: `GROQ_API_KEY=...`).
+3. Inicie o servidor: `python3 web/server.py --port 8000`.
+
+O servidor lê o `.env` ao iniciar e detecta sozinho quais provedores têm chave. Não é preciso `export` nem `ARQ_PROVIDER`. Se quiser fixar a ordem, defina `ARQ_PROVIDER` no `.env`. O `.env` não vai para o Git.
+
 Os provedores do catálogo [open-free-llm-api/awesome-freellm-apis](https://github.com/open-free-llm-api/awesome-freellm-apis) já vêm configurados em `web/free_providers.json` (gerado por `python3 web/build_providers.py <clone>`). Você só precisa criar sua própria chave no site do provedor e colocá-la na variável indicada. Nenhuma chave é incluída no repositório.
 
 Para usar uma cadeia de provedores, em ordem de preferência (se um der erro ou limite 429, o próximo é tentado):
