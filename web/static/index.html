@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Arquiteto de Ofertas — Gerenciador de Agentes</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Arquiteto de Ofertas <span>gerenciador de agentes</span></div>
+    <nav class="tabs">
+      <button class="tab active" data-tab="agents">Agentes</button>
+      <button class="tab" data-tab="projects">Projetos</button>
+    </nav>
+    <span id="ai-badge" class="badge-ai off">verificando IA…</span>
+  </header>
+
+  <main>
+    <!-- AGENTES -->
+    <section id="tab-agents" class="view active">
+      <aside class="sidebar" id="section-list"></aside>
+      <div class="panel">
+        <div id="agent-empty" class="empty">Selecione um agente ou seção à esquerda.</div>
+        <div id="agent-editor" class="hidden">
+          <div class="panel-head">
+            <div>
+              <h2 id="agent-title"></h2>
+              <p class="muted" id="agent-meta"></p>
+            </div>
+            <div class="actions">
+              <button id="agent-reload" class="btn ghost">Recarregar</button>
+              <button id="agent-save" class="btn primary">Salvar alterações</button>
+            </div>
+          </div>
+          <textarea id="agent-body" class="editor" spellcheck="false"></textarea>
+          <p class="muted small" id="agent-status"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- PROJETOS -->
+    <section id="tab-projects" class="view">
+      <aside class="sidebar">
+        <button id="new-project" class="btn primary full">+ Novo projeto</button>
+        <div id="project-list" class="list"></div>
+      </aside>
+      <div class="panel">
+        <div id="project-empty" class="empty">Crie um projeto ou selecione um existente para acompanhar o pipeline de 6 agentes.</div>
+
+        <form id="project-form" class="hidden form-grid">
+          <h2 class="span-2" id="form-title">Novo projeto</h2>
+          <label class="span-2">Nome do projeto *<input name="name" required></label>
+          <label>Nicho/Mercado<input name="niche"></label>
+          <label>Tipo de produto<input name="product" placeholder="ebook, curso em vídeo, protocolo..."></label>
+          <label class="span-2">Problema específico<textarea name="problem" rows="2"></textarea></label>
+          <label>Público-alvo<input name="audience"></label>
+          <label>Preço (front-end)<input name="price" placeholder="R$47"></label>
+          <label>Idioma<input name="language" value="pt-BR"></label>
+          <label>Plataforma de venda<input name="platform" placeholder="Hotmart, Kiwify..."></label>
+          <label class="span-2">Assets existentes<textarea name="assets" rows="2"></textarea></label>
+          <label class="span-2">Concorrentes conhecidos<textarea name="competitors" rows="2"></textarea></label>
+          <div class="actions span-2">
+            <button type="button" id="form-cancel" class="btn ghost">Cancelar</button>
+            <button type="submit" class="btn primary">Criar projeto</button>
+          </div>
+        </form>
+
+        <div id="project-detail" class="hidden">
+          <div class="panel-head">
+            <div>
+              <h2 id="project-title"></h2>
+              <p class="muted" id="project-meta"></p>
+            </div>
+            <div class="actions">
+              <button id="project-edit" class="btn ghost">Editar inputs</button>
+              <button id="project-delete" class="btn danger">Excluir</button>
+            </div>
+          </div>
+          <div id="pipeline"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="panel-head">
+        <h2 id="modal-title"></h2>
+        <button class="btn ghost" id="modal-close">Fechar</button>
+      </div>
+      <p class="muted small" id="modal-hint"></p>
+      <textarea id="modal-text" class="editor" spellcheck="false"></textarea>
+      <div class="actions">
+        <button class="btn primary" id="modal-copy">Copiar</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
