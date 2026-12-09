@@ -314,6 +314,30 @@ class LLMConfigTests(unittest.TestCase):
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         ])
 
+    def test_requests_do_not_use_default_python_user_agent(self):
+        # Cloudflare (in front of Groq) returns 403 / error 1010 for "Python-urllib".
+        import llm
+        seen = {}
+
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+
+        def fake_urlopen(req, timeout=None):
+            seen["ua"] = req.get_header("User-agent")
+            return Resp()
+
+        orig = llm.urllib.request.urlopen
+        llm.urllib.request.urlopen = fake_urlopen
+        try:
+            llm._call({"name": "g", "kind": "openai", "key": "k", "model": "m", "max_tokens": 5,
+                       "base_url": "https://api.groq.com/openai/v1"}, "s", "u", 5)
+        finally:
+            llm.urllib.request.urlopen = orig
+        self.assertNotIn("Python-urllib", seen["ua"])
+        self.assertIn("Mozilla", seen["ua"])
+
     def test_complete_falls_back_to_next_provider(self):
         import llm
         calls = []

@@ -160,6 +160,9 @@ def public_config(configs):
     }
 
 
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 arquiteto-de-ofertas"
+
+
 def _call(cfg, system, user, timeout):
     if cfg["kind"] == "anthropic":
         url = f"{cfg['base_url']}/v1/messages"
@@ -174,6 +177,7 @@ def _call(cfg, system, user, timeout):
         headers = {"content-type": "application/json", "authorization": f"Bearer {cfg['key']}"}
         payload = {"model": cfg["model"], "max_tokens": cfg["max_tokens"],
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    headers = {**headers, "user-agent": USER_AGENT, "accept": "application/json"}
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:

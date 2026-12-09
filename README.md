@@ -443,3 +443,10 @@ Provedores sem chave são ignorados (o motivo aparece no terminal e no badge da 
 | `ollama-cloud` | Ollama Cloud | `OLLAMA_API_KEY` | `deepseek-v4-pro:0813` |
 
 Os modelos padrão vêm do catálogo e não foram testados ao vivo; se um deles não existir na sua conta, defina `ARQ_MODEL`. Para `anthropic` e `openai` continuam valendo `ARQ_API_KEY` (ou `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) e `ARQ_MODEL` obrigatório.
+
+## Solução de problemas
+
+- **`HTTP 403: error code: 1010`** — bloqueio do Cloudflare contra o cliente HTTP padrão do Python. Corrigido: as requisições agora enviam um User-Agent de navegador. Se continuar, atualize o código (`git pull`).
+- **`falha de rede: ... TLS/SSL connection has been closed`** — a máquina não consegue alcançar o host do provedor (firewall, proxy ou rede restrita). Teste em outra rede ou verifique o acesso ao domínio do provedor.
+- **`HTTP 401`** — chave inválida ou revogada. Gere uma nova no site do provedor e atualize o `.env`.
+- **`HTTP 429`** — limite gratuito atingido. Com `ARQ_PROVIDER=groq,openrouter` (ou mais de um provedor com chave), o próximo provedor é tentado automaticamente.
