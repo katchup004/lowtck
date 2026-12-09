@@ -71,6 +71,18 @@ main { display: block; }
 .btn.primary { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
 .btn.ghost { background: transparent; }
 .btn.danger { color: var(--danger); background: transparent; border-color: #5b2323; }
+.badge-ai { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); }
+.badge-ai.on { color: var(--ok); border-color: #1f5b44; }
+.badge-ai.off { color: var(--muted); }
+.run-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.error-text { color: var(--danger); font-size: 13px; margin: 8px 0 0; white-space: pre-wrap; }
+.pill.running { color: var(--accent); }
+.pill.error { color: var(--danger); }
+.agent-card.status-running { border-left-color: var(--accent); }
+.agent-card.status-error { border-left-color: var(--danger); }
+.spinner { width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+button:disabled { opacity: .45; cursor: not-allowed; }
 .small-btn { padding: 5px 10px; font-size: 13px; }
 
 .editor {

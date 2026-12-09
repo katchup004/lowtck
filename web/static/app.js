@@ -101,7 +101,44 @@ const PIPELINE_NAMES = {
   5: "Diretor de Criativos",
   6: "Estrategista de Tráfego",
 };
-const STATUS_LABEL = { pending: "Pendente", done: "Concluído", approved: "Aprovado" };
+const STATUS_LABEL = { pending: "Pendente", running: "Executando…", done: "Concluído", approved: "Aprovado", error: "Erro" };
+let pollTimer = null;
+let aiConfig = { configured: false };
+
+async function loadConfig() {
+  aiConfig = await api("GET", "/api/config");
+  $("#ai-badge").textContent = aiConfig.configured
+    ? `IA automática: ${aiConfig.provider} · ${aiConfig.model}`
+    : "IA automática desativada — defina ARQ_API_KEY e ARQ_MODEL";
+  $("#ai-badge").className = "badge-ai " + (aiConfig.configured ? "on" : "off");
+}
+
+function schedulePoll() {
+  const busy = state.currentProject && Object.values(state.currentProject.agents).some((a) => a.status === "running");
+  if (busy && !pollTimer) {
+    pollTimer = setInterval(async () => {
+      if (!state.currentProject) return;
+      state.currentProject = await api("GET", `/api/projects/${state.currentProject.id}`);
+      renderProject();
+      if (!Object.values(state.currentProject.agents).some((a) => a.status === "running")) {
+        clearInterval(pollTimer); pollTimer = null; loadProjects();
+      }
+    }, 3000);
+  }
+}
+
+async function runPipeline(from) {
+  const p = state.currentProject;
+  try {
+    const res = await api("POST", `/api/projects/${p.id}/run`, { from });
+    toast(res.reason);
+  } catch (e) {
+    toast(e.message, true);
+  }
+  state.currentProject = await api("GET", `/api/projects/${p.id}`);
+  renderProject();
+  loadProjects();
+}
 
 async function loadProjects() {
   const { projects } = await api("GET", "/api/projects");
@@ -139,7 +176,14 @@ function renderProject() {
   const bits = [inputs.niche, inputs.product, inputs.price, inputs.language].filter(Boolean);
   $("#project-meta").textContent = bits.join(" · ") || "Sem detalhes";
 
-  $("#pipeline").innerHTML = Object.keys(p.agents)
+  const anyRunning = Object.values(p.agents).some((a) => a.status === "running");
+  $("#pipeline").innerHTML = `
+    <div class="run-bar">
+      <span class="muted small">${aiConfig.configured ? "Os agentes rodam em sequência, 1 → 6, usando os inputs e as saídas anteriores." : "Configure ARQ_API_KEY e ARQ_MODEL para execução automática. Você ainda pode usar \"Gerar prompt\"."}</span>
+      <div class="actions">
+        <button class="btn primary small-btn" data-run="1" ${!aiConfig.configured || anyRunning ? "disabled" : ""}>Executar pipeline</button>
+      </div>
+    </div>` + Object.keys(p.agents)
     .sort((a, b) => a - b)
     .map((n) => {
       const a = p.agents[n];
@@ -150,10 +194,13 @@ function renderProject() {
           <strong>${esc(PIPELINE_NAMES[n] || `Agente ${n}`)}</strong>
           <span class="pill ${a.status}">${STATUS_LABEL[a.status]}</span>
           <div class="actions">
+            ${a.status === "running" ? `<span class="spinner"></span>` : ""}
             <button class="btn ghost small-btn" data-act="prompt" data-n="${n}">Gerar prompt</button>
+            <button class="btn ghost small-btn" data-run="${n}" ${!aiConfig.configured || anyRunning ? "disabled" : ""}>Executar daqui</button>
             <button class="btn ghost small-btn" data-act="toggle" data-n="${n}">Saída</button>
           </div>
         </header>
+        ${a.status === "error" ? `<p class="error-text">${esc(a.error)}</p>` : ""}
         <div class="output hidden" id="out-${n}">
           <textarea class="editor small-editor" id="ta-${n}" spellcheck="false" placeholder="Cole aqui a saída do agente ${n}">${esc(a.output)}</textarea>
           <div class="actions">
@@ -172,6 +219,10 @@ function renderProject() {
   $("#pipeline").querySelectorAll("button[data-act]").forEach((b) =>
     b.addEventListener("click", () => pipelineAction(b.dataset.act, b.dataset.n))
   );
+  $("#pipeline").querySelectorAll("button[data-run]").forEach((b) =>
+    b.addEventListener("click", () => runPipeline(Number(b.dataset.run)))
+  );
+  schedulePoll();
 }
 
 async function pipelineAction(act, n) {
@@ -242,8 +293,8 @@ $("#project-form").addEventListener("submit", async (e) => {
       toast("Projeto atualizado");
     } else {
       const created = await api("POST", "/api/projects", data);
-      project = await api("GET", `/api/projects/${created.id}`);
-      toast("Projeto criado");
+      project = created.project;
+      toast(created.run.started ? "Projeto criado — agentes em execução" : `Projeto criado — ${created.run.reason}`);
     }
     state.currentProject = project;
     showOnly("#project-detail");
@@ -267,3 +318,4 @@ $("#project-delete").addEventListener("click", async () => {
 // ---------- boot ----------
 loadSections().catch((e) => toast(e.message, true));
 loadProjects().catch(() => {});
+loadConfig().catch(() => {});

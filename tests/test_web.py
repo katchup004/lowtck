@@ -79,7 +79,8 @@ class ProjectTests(unittest.TestCase):
         self.assertNotIn("COPY DRAFT", server.build_prompt(pid, 3))
 
         listed = server.list_projects()
-        self.assertEqual(listed[0]["approved"], 1)
+        mine = [x for x in listed if x["id"] == pid][0]
+        self.assertEqual(mine["approved"], 1)
 
         self.assertTrue(server.delete_project(pid))
         self.assertIsNone(server.get_project(pid))
@@ -129,10 +130,111 @@ class HttpTests(unittest.TestCase):
     def test_create_and_delete_project_over_http(self):
         status, body = self.req("POST", "/api/projects", {"name": "HTTP Teste"})
         self.assertEqual(status, 201)
-        pid = json.loads(body)["id"]
+        created = json.loads(body)
+        pid = created["project"]["id"]
+        self.assertIn("run", created)
         self.assertEqual(self.req("GET", f"/api/projects/{pid}/prompt/1")[0], 200)
+        self.assertEqual(self.req("GET", "/api/config")[0], 200)
         self.assertEqual(self.req("DELETE", f"/api/projects/{pid}")[0], 200)
         self.assertEqual(self.req("POST", "/api/projects", {"name": ""})[0], 400)
+
+
+class FakeLLM:
+    """Stands in for the real provider; records calls and can fail on one agent."""
+    def __init__(self, fail_on=None):
+        self.calls, self.fail_on = [], fail_on
+
+    def __call__(self, cfg, system, user, timeout=600):
+        n = [i for i in range(1, 7) if f"## Instruções do Agente {i}" in system][0]
+        self.calls.append((n, system, user))
+        if n == self.fail_on:
+            raise server.llm.LLMError("HTTP 401 do provedor")
+        return f"SAIDA-AGENTE-{n}"
+
+
+def wait_idle(pid, timeout=10):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        with server._active_lock:
+            if pid not in server._active_runs:
+                return
+        time.sleep(0.02)
+    raise AssertionError("pipeline did not finish")
+
+
+class AutoRunTests(unittest.TestCase):
+    def setUp(self):
+        self._orig = (server.LLM_CONFIG, server.llm.complete)
+        server.LLM_CONFIG = {"provider": "anthropic", "model": "m", "key": "k"}
+
+    def tearDown(self):
+        server.LLM_CONFIG, server.llm.complete = self._orig
+
+    def test_full_pipeline_runs_all_agents_in_order(self):
+        fake = FakeLLM()
+        server.llm.complete = fake
+        p = server.create_project({"name": "Auto", "niche": "Saúde"})
+        self.assertEqual(server.start_pipeline(p["id"], 1)[0], True)
+        wait_idle(p["id"])
+        project = server.get_project(p["id"])
+        self.assertEqual([fake.calls[i][0] for i in range(6)], [1, 2, 3, 4, 5, 6])
+        for n in range(1, 7):
+            self.assertEqual(project["agents"][str(n)]["status"], "done")
+            self.assertEqual(project["agents"][str(n)]["output"], f"SAIDA-AGENTE-{n}")
+        # later agents receive earlier outputs and the auto-mode instruction
+        _, sys6, user6 = fake.calls[5]
+        self.assertIn("SAIDA-AGENTE-1", user6)
+        self.assertIn("Saúde", user6)
+        self.assertIn("MODO AUTOMÁTICO", user6)
+        self.assertNotIn("MODO AUTOMÁTICO", server.build_prompt(p["id"], 2))
+
+    def test_failure_stops_pipeline_and_reports_error(self):
+        server.llm.complete = FakeLLM(fail_on=3)
+        p = server.create_project({"name": "Falha"})
+        server.start_pipeline(p["id"], 1)
+        wait_idle(p["id"])
+        agents = server.get_project(p["id"])["agents"]
+        self.assertEqual(agents["2"]["status"], "done")
+        self.assertEqual(agents["3"]["status"], "error")
+        self.assertIn("401", agents["3"]["error"])
+        self.assertEqual(agents["4"]["status"], "pending")
+
+    def test_rerun_from_agent_uses_saved_outputs(self):
+        server.llm.complete = FakeLLM()
+        p = server.create_project({"name": "Rerun"})
+        server.save_agent_output(p["id"], 1, "BASE-APROVADA", "approved")
+        server.start_pipeline(p["id"], 2)
+        wait_idle(p["id"])
+        self.assertEqual(server.get_project(p["id"])["agents"]["1"]["output"], "BASE-APROVADA")
+        self.assertEqual(server.get_project(p["id"])["agents"]["6"]["status"], "done")
+
+    def test_without_provider_nothing_runs(self):
+        server.LLM_CONFIG = None
+        p = server.create_project({"name": "Manual"})
+        started, reason = server.start_pipeline(p["id"], 1)
+        self.assertFalse(started)
+        self.assertIn("ARQ_API_KEY", reason)
+        self.assertEqual(server.get_project(p["id"])["agents"]["1"]["status"], "pending")
+
+    def test_reset_stale_running_on_startup(self):
+        p = server.create_project({"name": "Stale"})
+        server._set_agent_state(p["id"], "1", status="running")
+        server.reset_stale_runs()
+        self.assertEqual(server.get_project(p["id"])["agents"]["1"]["status"], "pending")
+
+
+class LLMConfigTests(unittest.TestCase):
+    def test_config_from_env(self):
+        from llm import load_config, public_config
+        self.assertIsNone(load_config({}))
+        cfg = load_config({"ANTHROPIC_API_KEY": "sk", "ARQ_MODEL": "m1"})
+        self.assertEqual(cfg["provider"], "anthropic")
+        self.assertNotIn("sk", json.dumps(public_config(cfg)))
+        cfg = load_config({"ARQ_PROVIDER": "openai", "OPENAI_API_KEY": "sk", "ARQ_MODEL": "gpt"})
+        self.assertEqual(cfg["base_url"], "https://api.openai.com")
+        with self.assertRaises(Exception):
+            load_config({"ARQ_PROVIDER": "xyz", "ARQ_API_KEY": "a", "ARQ_MODEL": "m"})
 
 
 if __name__ == "__main__":

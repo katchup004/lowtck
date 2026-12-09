@@ -380,6 +380,16 @@ python3 web/server.py --port 8000
 
 - **Agentes:** lista os 6 agentes e as seções do sistema; edite o texto de qualquer uma delas. Cada salvamento gera um backup em `data/backups/`.
 - **Projetos:** crie um projeto com os inputs do Arquiteto de Ofertas, gere o prompt de cada agente (já incluindo os princípios centrais e as saídas aprovadas dos agentes anteriores), cole a saída de volta e marque como concluída ou aprovada.
+- **Execução automática:** ao criar um projeto, os 6 agentes rodam em sequência em segundo plano, cada um usando os inputs do projeto e as saídas dos anteriores. Acompanhe o status na tela (Executando / Concluído / Erro); é possível reexecutar a partir de qualquer agente. Para ativar, configure antes de iniciar o servidor:
+
+```bash
+export ARQ_PROVIDER=anthropic        # ou openai (qualquer API compatível com OpenAI, via ARQ_BASE_URL)
+export ARQ_API_KEY=...               # ou ANTHROPIC_API_KEY / OPENAI_API_KEY
+export ARQ_MODEL=<nome-do-modelo>    # obrigatório
+python3 web/server.py --port 8000
+```
+
+  Sem essas variáveis o gerenciador funciona no modo manual ("Gerar prompt"). Os agentes não têm acesso à web durante a execução automática: pesquisas de mercado viram estimativas marcadas como `[a validar]`.
 - Os dados ficam em `data/` (ignorado pelo Git).
 
 Testes: `python3 -m unittest discover -s tests -v`
