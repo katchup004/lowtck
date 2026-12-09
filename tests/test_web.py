@@ -357,6 +357,53 @@ class LLMConfigTests(unittest.TestCase):
         self.assertEqual(out, "resposta-do-segundo")
         self.assertEqual(calls, ["first", "second"])
 
+    def test_retry_after_parsing(self):
+        import llm
+        self.assertAlmostEqual(llm.retry_after_seconds("Please try again in 11.055s."), 11.055)
+        self.assertAlmostEqual(llm.retry_after_seconds("try again in 2m30s"), 150)
+        self.assertAlmostEqual(llm.retry_after_seconds("try again in 250ms"), 0.25)
+        self.assertIsNone(llm.retry_after_seconds("rate limited, no hint"))
+
+    def test_429_with_short_hint_waits_and_retries_same_provider(self):
+        import llm
+        calls, sleeps = [], []
+
+        def fake_call(cfg, system, user, timeout):
+            calls.append(cfg["name"])
+            if len(calls) == 1:
+                raise llm.LLMError("HTTP 429: Please try again in 11.055s.")
+            return "ok-depois-da-espera"
+
+        orig_call, orig_sleep = llm._call, llm._sleep
+        llm._call, llm._sleep = fake_call, sleeps.append
+        try:
+            out = llm.complete([{"name": "groq"}, {"name": "openrouter"}], "s", "u")
+        finally:
+            llm._call, llm._sleep = orig_call, orig_sleep
+        self.assertEqual(out, "ok-depois-da-espera")
+        self.assertEqual(calls, ["groq", "groq"])
+        self.assertAlmostEqual(sleeps[0], 12.055)
+
+    def test_429_with_long_hint_fails_over_without_waiting(self):
+        import llm
+        calls, sleeps = [], []
+
+        def fake_call(cfg, system, user, timeout):
+            calls.append(cfg["name"])
+            if cfg["name"] == "groq":
+                raise llm.LLMError("HTTP 429: Limit 200000 per day. Please try again in 6h12m3s.")
+            return "da-openrouter"
+
+        orig_call, orig_sleep = llm._call, llm._sleep
+        llm._call, llm._sleep = fake_call, sleeps.append
+        try:
+            out = llm.complete([{"name": "groq"}, {"name": "openrouter"}], "s", "u")
+        finally:
+            llm._call, llm._sleep = orig_call, orig_sleep
+        self.assertEqual(out, "da-openrouter")
+        self.assertEqual(calls, ["groq", "openrouter"])
+        self.assertEqual(sleeps, [])
+
     def test_complete_reports_all_failures(self):
         import llm
         orig = llm._call

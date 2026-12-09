@@ -26,6 +26,7 @@ tried. Keys are never exposed through the web API.
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -39,6 +40,24 @@ BUILTIN = {
 
 class LLMError(RuntimeError):
     pass
+
+
+# Rate limits (HTTP 429): wait and retry the same provider when the server says
+# the window resets soon; longer waits (e.g. daily quota) fail over to the next one.
+MAX_RETRIES = 4
+MAX_WAIT_SECONDS = 120
+_sleep = time.sleep
+
+_RETRY_RE = re.compile(r"try again in (?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?", re.I)
+
+
+def retry_after_seconds(message):
+    """Parse 'Please try again in 11.055s' / '2m30s' / '250ms'. None if absent."""
+    m = _RETRY_RE.search(message or "")
+    if not m or not any(m.groups()):
+        return None
+    minutes, seconds, millis = (float(x) if x else 0.0 for x in m.groups())
+    return minutes * 60 + seconds + millis / 1000
 
 
 def load_dotenv(path):
@@ -205,13 +224,25 @@ def _call(cfg, system, user, timeout):
 
 
 def complete(configs, system, user, timeout=600):
-    """Try each provider in order; return the first successful text."""
+    """Try each provider in order; return the first successful text.
+
+    On HTTP 429 with a short retry hint, wait and retry the same provider
+    (up to MAX_RETRIES times). Other errors, or long waits, move to the next one.
+    """
     if isinstance(configs, dict):  # single config (backwards compatible)
         configs = [configs]
     failures = []
     for cfg in configs:
-        try:
-            return _call(cfg, system, user, timeout)
-        except LLMError as exc:
-            failures.append(f"{cfg['name']}: {exc}")
+        attempt = 0
+        while True:
+            try:
+                return _call(cfg, system, user, timeout)
+            except LLMError as exc:
+                wait = retry_after_seconds(str(exc)) if "HTTP 429" in str(exc) else None
+                if wait is not None and attempt < MAX_RETRIES and wait <= MAX_WAIT_SECONDS:
+                    attempt += 1
+                    _sleep(wait + 1)
+                    continue
+                failures.append(f"{cfg['name']}: {exc}")
+                break
     raise LLMError("todos os provedores falharam — " + " | ".join(failures))

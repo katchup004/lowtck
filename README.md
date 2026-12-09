@@ -449,4 +449,4 @@ Os modelos padrão vêm do catálogo e não foram testados ao vivo; se um deles 
 - **`HTTP 403: error code: 1010`** — bloqueio do Cloudflare contra o cliente HTTP padrão do Python. Corrigido: as requisições agora enviam um User-Agent de navegador. Se continuar, atualize o código (`git pull`).
 - **`falha de rede: ... TLS/SSL connection has been closed`** — a máquina não consegue alcançar o host do provedor (firewall, proxy ou rede restrita). Teste em outra rede ou verifique o acesso ao domínio do provedor.
 - **`HTTP 401`** — chave inválida ou revogada. Gere uma nova no site do provedor e atualize o `.env`.
-- **`HTTP 429`** — limite gratuito atingido. Com `ARQ_PROVIDER=groq,openrouter` (ou mais de um provedor com chave), o próximo provedor é tentado automaticamente.
+- **`HTTP 429`** — limite de tokens por minuto (TPM) do plano gratuito. Se o provedor indicar um tempo de espera curto (até 2 minutos), o sistema espera e tenta de novo sozinho. Se o limite for diário ou a espera for longa, passa para o próximo provedor configurado. Para reduzir o consumo por chamada, defina `ARQ_MAX_TOKENS=4000` no `.env`. Mais provedores em `ARQ_PROVIDER` também ajudam.
