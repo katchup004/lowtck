@@ -380,7 +380,7 @@ def _run_pipeline(project_id, start):
 def start_pipeline(project_id, start=1):
     """Run agents ``start``..6 in the background. Returns (started, reason)."""
     if LLM_CONFIG is None:
-        return False, "provedor de IA não configurado (defina ARQ_API_KEY e ARQ_MODEL)"
+        return False, "provedor de IA não configurado (veja ARQ_PROVIDER no README)"
     if _load_project(project_id) is None:
         raise KeyError("project not found")
     start = int(start)
@@ -564,9 +564,12 @@ def main():
     print(f"Skill: {SKILL_FILE}")
     print(f"Dados: {DATA_DIR}")
     if LLM_CONFIG:
-        print(f"Execução automática: {LLM_CONFIG['provider']} / {LLM_CONFIG['model']}")
+        chain = " -> ".join(f"{c['name']} ({c['model']})" for c in LLM_CONFIG)
+        print(f"Execução automática: {chain}")
     else:
-        print("Execução automática: desativada (defina ARQ_API_KEY e ARQ_MODEL)")
+        print("Execução automática: desativada (veja ARQ_PROVIDER no README)")
+        for reason in llm.load_config.last_errors:
+            print(f"  - {reason}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

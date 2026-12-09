@@ -393,3 +393,45 @@ python3 web/server.py --port 8000
 - Os dados ficam em `data/` (ignorado pelo Git).
 
 Testes: `python3 -m unittest discover -s tests -v`
+
+
+---
+
+## Provedores gratuitos (awesome-freellm-apis)
+
+Os provedores do catálogo [open-free-llm-api/awesome-freellm-apis](https://github.com/open-free-llm-api/awesome-freellm-apis) já vêm configurados em `web/free_providers.json` (gerado por `python3 web/build_providers.py <clone>`). Você só precisa criar sua própria chave no site do provedor e colocá-la na variável indicada. Nenhuma chave é incluída no repositório.
+
+Para usar uma cadeia de provedores, em ordem de preferência (se um der erro ou limite 429, o próximo é tentado):
+
+```bash
+export ARQ_PROVIDER=groq,openrouter,mistral-ai
+export GROQ_API_KEY=...
+export OPENROUTER_API_KEY=...
+export MISTRAL_API_KEY=...
+python3 web/server.py --port 8000
+```
+
+Provedores sem chave são ignorados (o motivo aparece no terminal e no badge da tela). Para forçar um modelo com um único provedor, use `ARQ_MODEL=<id>`.
+
+| Slug | Provedor | Variável da chave | Modelo padrão |
+|---|---|---|---|
+| `nvidia-nim` | NVIDIA NIM | `NVIDIA_API_KEY` | `moonshotai/kimi-k3.1-pro` |
+| `modelscope` | ModelScope | `MODELSCOPE_API_KEY` | `deepseek-ai/DeepSeek-V4.1-Flash` |
+| `openrouter` | OpenRouter | `OPENROUTER_API_KEY` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
+| `opencode` | OpenCode Zen | `OPENCODE_API_KEY` | `muse-ember-1.1-free` |
+| `kilo-code` | Kilo Code | `KILO_API_KEY` | `dots-studio-dots-3-note-preview-free` |
+| `google-gemini` | Google Gemini | `GEMINI_API_KEY` | `gemini-4-hydrogen` |
+| `llm7-io` | LLM7.io | `LLM7_API_KEY` | `glm-5.3-flash` |
+| `mistral-ai` | Mistral AI | `MISTRAL_API_KEY` | `codestral` |
+| `groq` | Groq | `GROQ_API_KEY` | `openai/gpt-oss-20b` |
+| `ovhcloud-ai-endpoints` | OVHcloud AI Endpoints | `OVHCLOUD_API_KEY` | `qwen3.8-27b` |
+| `agnes-ai` | Agnes AI | `AGNES_API_KEY` | `agnes-3.0-flash` |
+| `gonka-broker` | Gonka Broker | `GONKA_API_KEY` | `zai-org-glm-5-3-flash` |
+| `z-ai-zhipu-ai` | Z AI (Zhipu AI) | `ZHIPU_API_KEY` | `glm-4.7` |
+| `chutes-ai` | Chutes.ai | `CHUTES_API_KEY` | `deepseek-ai/DeepSeek-R1` |
+| `glhf-chat` | Glhf.chat | `GLHF_API_KEY` | `meta-llama/Meta-Llama-3.1-70B-Instruct` |
+| `grok-(xai)` | Grok (xAI) | `XAI_API_KEY` | `grok-2-mini` |
+| `siliconflow` | SiliconFlow | `SILICONFLOW_API_KEY` | `—` |
+| `ollama-cloud` | Ollama Cloud | `OLLAMA_API_KEY` | `deepseek-v4-pro:0813` |
+
+Os modelos padrão vêm do catálogo e não foram testados ao vivo; se um deles não existir na sua conta, defina `ARQ_MODEL`. Para `anthropic` e `openai` continuam valendo `ARQ_API_KEY` (ou `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) e `ARQ_MODEL` obrigatório.

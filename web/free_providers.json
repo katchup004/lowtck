@@ -1,0 +1,182 @@
+[
+  {
+    "slug": "nvidia-nim",
+    "name": "NVIDIA NIM",
+    "base_url": "https://integrate.api.nvidia.com/v1",
+    "key_env": "NVIDIA_API_KEY",
+    "default_model": "moonshotai/kimi-k3.1-pro",
+    "free_models": 83,
+    "api_key_url": "https://build.nvidia.com/settings/api-keys",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "modelscope",
+    "name": "ModelScope",
+    "base_url": "https://api-inference.modelscope.cn/v1",
+    "key_env": "MODELSCOPE_API_KEY",
+    "default_model": "deepseek-ai/DeepSeek-V4.1-Flash",
+    "free_models": 33,
+    "api_key_url": "https://modelscope.cn/my/myaccesstoken",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "openrouter",
+    "name": "OpenRouter",
+    "base_url": "https://openrouter.ai/api/v1",
+    "key_env": "OPENROUTER_API_KEY",
+    "default_model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "free_models": 23,
+    "api_key_url": "https://openrouter.ai/workspaces/default/keys",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "opencode",
+    "name": "OpenCode Zen",
+    "base_url": "https://opencode.ai/zen/v1",
+    "key_env": "OPENCODE_API_KEY",
+    "default_model": "muse-ember-1.1-free",
+    "free_models": 19,
+    "api_key_url": "https://opencode.ai/auth",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "kilo-code",
+    "name": "Kilo Code",
+    "base_url": "https://api.kilo.ai/api/gateway",
+    "key_env": "KILO_API_KEY",
+    "default_model": "dots-studio-dots-3-note-preview-free",
+    "free_models": 18,
+    "api_key_url": "https://app.kilo.ai/profile",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "google-gemini",
+    "name": "Google Gemini",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "key_env": "GEMINI_API_KEY",
+    "default_model": "gemini-4-hydrogen",
+    "free_models": 14,
+    "api_key_url": "https://aistudio.google.com/app/apikey",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "llm7-io",
+    "name": "LLM7.io",
+    "base_url": "https://api.llm7.io/v1",
+    "key_env": "LLM7_API_KEY",
+    "default_model": "glm-5.3-flash",
+    "free_models": 11,
+    "api_key_url": "https://token.llm7.io",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "mistral-ai",
+    "name": "Mistral AI",
+    "base_url": "https://api.mistral.ai/v1",
+    "key_env": "MISTRAL_API_KEY",
+    "default_model": "codestral",
+    "free_models": 10,
+    "api_key_url": "https://console.mistral.ai/api-keys",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "groq",
+    "name": "Groq",
+    "base_url": "https://api.groq.com/openai/v1",
+    "key_env": "GROQ_API_KEY",
+    "default_model": "openai/gpt-oss-20b",
+    "free_models": 9,
+    "api_key_url": "https://console.groq.com/keys",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "ovhcloud-ai-endpoints",
+    "name": "OVHcloud AI Endpoints",
+    "base_url": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+    "key_env": "OVHCLOUD_API_KEY",
+    "default_model": "qwen3.8-27b",
+    "free_models": 8,
+    "api_key_url": "https://www.ovhcloud.com/en/public-cloud/ai-endpoints/catalog/",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "agnes-ai",
+    "name": "Agnes AI",
+    "base_url": "https://apihub.agnes-ai.com/v1",
+    "key_env": "AGNES_API_KEY",
+    "default_model": "agnes-3.0-flash",
+    "free_models": 6,
+    "api_key_url": "https://platform.agnes-ai.com/settings/apiKeys",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "gonka-broker",
+    "name": "Gonka Broker",
+    "base_url": "https://proxy.gonkabroker.com/v1",
+    "key_env": "GONKA_API_KEY",
+    "default_model": "zai-org-glm-5-3-flash",
+    "free_models": 4,
+    "api_key_url": "https://app.gonkabroker.com/signup",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "z-ai-zhipu-ai",
+    "name": "Z AI (Zhipu AI)",
+    "base_url": "https://open.bigmodel.cn/api/paas/v4",
+    "key_env": "ZHIPU_API_KEY",
+    "default_model": "glm-4.7",
+    "free_models": 4,
+    "api_key_url": "https://open.bigmodel.cn/usercenter/apikeys",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "chutes-ai",
+    "name": "Chutes.ai",
+    "base_url": "https://llm.chutes.ai/v1",
+    "key_env": "CHUTES_API_KEY",
+    "default_model": "deepseek-ai/DeepSeek-R1",
+    "free_models": 2,
+    "api_key_url": "https://chutes.ai/",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "glhf-chat",
+    "name": "Glhf.chat",
+    "base_url": "https://glhf.chat/api/openai/v1",
+    "key_env": "GLHF_API_KEY",
+    "default_model": "meta-llama/Meta-Llama-3.1-70B-Instruct",
+    "free_models": 2,
+    "api_key_url": "https://glhf.chat/",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "grok-(xai)",
+    "name": "Grok (xAI)",
+    "base_url": "https://api.x.ai/v1",
+    "key_env": "XAI_API_KEY",
+    "default_model": "grok-2-mini",
+    "free_models": 2,
+    "api_key_url": "https://console.x.ai/",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "siliconflow",
+    "name": "SiliconFlow",
+    "base_url": "https://api.siliconflow.cn/v1",
+    "key_env": "SILICONFLOW_API_KEY",
+    "default_model": "",
+    "free_models": 2,
+    "api_key_url": "https://cloud.siliconflow.cn/account/ak",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  },
+  {
+    "slug": "ollama-cloud",
+    "name": "Ollama Cloud",
+    "base_url": "https://ollama.com/v1",
+    "key_env": "OLLAMA_API_KEY",
+    "default_model": "deepseek-v4-pro:0813",
+    "free_models": 2,
+    "api_key_url": "https://ollama.com/settings/keys",
+    "source": "open-free-llm-api/awesome-freellm-apis status.json (catalog 2026-12-09)"
+  }
+]

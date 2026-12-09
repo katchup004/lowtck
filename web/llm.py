@@ -1,101 +1,169 @@
-"""Minimal LLM client used to run the agents automatically.
+"""LLM client used to run the agents automatically.
 
-Configured with environment variables (no SDK needed):
+Supports Anthropic's Messages API and any OpenAI-compatible Chat Completions
+endpoint. The free providers from open-free-llm-api/awesome-freellm-apis are
+built in (see web/free_providers.json) and only need their API key.
 
-    ARQ_PROVIDER   anthropic (default) | openai
-    ARQ_API_KEY    API key (falls back to ANTHROPIC_API_KEY / OPENAI_API_KEY)
-    ARQ_MODEL      model name for the chosen provider (required)
-    ARQ_BASE_URL   optional override, e.g. an OpenAI-compatible gateway
-    ARQ_MAX_TOKENS optional, default 16000
+Environment variables
+---------------------
+ARQ_PROVIDER    one or more providers, comma-separated, tried in order:
+                  anthropic | openai | <free provider slug>   (e.g. groq,openrouter)
+                Default: anthropic.
+<KEY_ENV>       API key of each free provider (e.g. GROQ_API_KEY, OPENROUTER_API_KEY).
+ARQ_API_KEY     key for anthropic/openai (falls back to ANTHROPIC_API_KEY/OPENAI_API_KEY)
+ARQ_MODEL       model override. Required for anthropic/openai; optional for a single
+                free provider (default: the catalog's model for that provider).
+ARQ_BASE_URL    base URL override for anthropic/openai (e.g. a gateway).
+ARQ_MAX_TOKENS  default 16000.
 
-If no key or model is set, ``load_config`` returns None and the web manager
-leaves agents in manual mode.
+If a provider fails (rate limit, network, bad key...) the next one in the list is
+tried. Keys are never exposed through the web API.
 """
 import json
 import os
+import re
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+CATALOG_FILE = Path(__file__).resolve().parent / "free_providers.json"
+BUILTIN = {
+    "anthropic": {"kind": "anthropic", "base_url": "https://api.anthropic.com", "key_env": "ANTHROPIC_API_KEY"},
+    "openai": {"kind": "openai", "base_url": "https://api.openai.com/v1", "key_env": "OPENAI_API_KEY"},
+}
 
 
 class LLMError(RuntimeError):
     pass
 
 
+def _catalog():
+    if not CATALOG_FILE.exists():
+        return {}
+    return {p["slug"]: p for p in json.loads(CATALOG_FILE.read_text(encoding="utf-8"))}
+
+
+def available_providers():
+    """Providers the UI can offer (no secrets)."""
+    items = [{"slug": k, "name": k, "key_env": v["key_env"], "default_model": ""} for k, v in BUILTIN.items()]
+    items += [{"slug": s, "name": p["name"], "key_env": p["key_env"],
+               "default_model": p.get("default_model", ""), "api_key_url": p.get("api_key_url", "")}
+              for s, p in _catalog().items()]
+    return items
+
+
+def _resolve(name, env):
+    max_tokens = int(env.get("ARQ_MAX_TOKENS") or 16000)
+    if name in BUILTIN:
+        spec = BUILTIN[name]
+        key = env.get("ARQ_API_KEY") or env.get(spec["key_env"])
+        model = env.get("ARQ_MODEL")
+        if not key:
+            raise LLMError(f"{name}: defina ARQ_API_KEY ou {spec['key_env']}")
+        if not model:
+            raise LLMError(f"{name}: defina ARQ_MODEL")
+        base = env.get("ARQ_BASE_URL") or spec["base_url"]
+        return {"name": name, "kind": spec["kind"], "key": key, "model": model,
+                "base_url": base.rstrip("/"), "max_tokens": max_tokens}
+    prov = _catalog().get(name)
+    if prov is None:
+        raise LLMError(f"provedor desconhecido: {name}")
+    key = env.get(prov["key_env"])
+    if not key:
+        raise LLMError(f"{name}: defina {prov['key_env']}")
+    model = env.get("ARQ_MODEL") if len([x for x in (env.get("ARQ_PROVIDER") or "").split(",") if x.strip()]) == 1 else None
+    model = model or prov.get("default_model")
+    if not model:
+        raise LLMError(f"{name}: defina ARQ_MODEL (o catálogo não traz um modelo padrão)")
+    return {"name": name, "kind": "openai", "key": key, "model": model,
+            "base_url": prov["base_url"], "max_tokens": max_tokens}
+
+
 def load_config(env=None):
+    """Return a list of usable provider configs in order, or None if none is usable.
+
+    Providers that are missing a key are skipped; the reasons are kept in
+    ``load_config.last_errors`` so the UI can show them.
+    """
     env = os.environ if env is None else env
-    provider = (env.get("ARQ_PROVIDER") or "anthropic").strip().lower()
-    if provider not in ("anthropic", "openai"):
-        raise LLMError(f"ARQ_PROVIDER inválido: {provider}")
-    key = env.get("ARQ_API_KEY") or (
-        env.get("ANTHROPIC_API_KEY") if provider == "anthropic" else env.get("OPENAI_API_KEY")
-    )
-    model = env.get("ARQ_MODEL")
-    if not key or not model:
-        return None
-    base = env.get("ARQ_BASE_URL") or (
-        "https://api.anthropic.com" if provider == "anthropic" else "https://api.openai.com"
-    )
+    raw = (env.get("ARQ_PROVIDER") or "anthropic").strip()
+    names = [n.strip().lower() for n in raw.split(",") if n.strip()]
+    if not names:
+        raise LLMError("ARQ_PROVIDER vazio")
+    env = dict(env)
+    env["ARQ_PROVIDER"] = ",".join(names)
+    configs, errors = [], []
+    for name in names:
+        try:
+            configs.append(_resolve(name, env))
+        except LLMError as exc:
+            errors.append(str(exc))
+    load_config.last_errors = errors
+    return configs or None
+
+
+load_config.last_errors = []
+
+
+def public_config(configs):
+    """Config safe to show in the UI (never includes keys)."""
+    if not configs:
+        return {"configured": False, "skipped": load_config.last_errors}
     return {
-        "provider": provider,
-        "key": key,
-        "model": model,
-        "base_url": base.rstrip("/"),
-        "max_tokens": int(env.get("ARQ_MAX_TOKENS") or 16000),
+        "configured": True,
+        "providers": [{"name": c["name"], "model": c["model"]} for c in configs],
+        "skipped": load_config.last_errors,
     }
 
 
-def public_config(cfg):
-    """Config safe to show in the UI (never includes the key)."""
-    if not cfg:
-        return {"configured": False}
-    return {"configured": True, "provider": cfg["provider"], "model": cfg["model"]}
-
-
-def complete(cfg, system, user, timeout=600):
-    """Send one request and return the assistant text."""
-    if cfg["provider"] == "anthropic":
+def _call(cfg, system, user, timeout):
+    if cfg["kind"] == "anthropic":
         url = f"{cfg['base_url']}/v1/messages"
-        headers = {
-            "content-type": "application/json",
-            "x-api-key": cfg["key"],
-            "anthropic-version": "2023-06-01",
-        }
-        payload = {
-            "model": cfg["model"],
-            "max_tokens": cfg["max_tokens"],
-            "system": system,
-            "messages": [{"role": "user", "content": user}],
-        }
+        headers = {"content-type": "application/json", "x-api-key": cfg["key"],
+                   "anthropic-version": "2023-06-01"}
+        payload = {"model": cfg["model"], "max_tokens": cfg["max_tokens"], "system": system,
+                   "messages": [{"role": "user", "content": user}]}
     else:
-        url = f"{cfg['base_url']}/v1/chat/completions"
+        base = cfg["base_url"]
+        # Bases ending in a version segment (/v1, /v4, /v1beta/openai...) take /chat/completions.
+        url = f"{base}/chat/completions" if re.search(r"/v\d+[a-z]*(/openai)?$", base) else f"{base}/v1/chat/completions"
         headers = {"content-type": "application/json", "authorization": f"Bearer {cfg['key']}"}
-        payload = {
-            "model": cfg["model"],
-            "max_tokens": cfg["max_tokens"],
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-        }
+        payload = {"model": cfg["model"], "max_tokens": cfg["max_tokens"],
+                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:300]
-        raise LLMError(f"HTTP {exc.code} do provedor: {detail}") from None
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise LLMError(f"falha de rede ao chamar o provedor: {exc}") from None
+        raise LLMError(f"HTTP {exc.code}: {detail}") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise LLMError(f"falha de rede: {exc}") from None
+    except json.JSONDecodeError:
+        raise LLMError("resposta inválida (não é JSON)") from None
 
-    if cfg["provider"] == "anthropic":
+    if cfg["kind"] == "anthropic":
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
-        if data.get("stop_reason") == "max_tokens":
-            text += "\n\n<!-- saída truncada pelo limite de tokens (ARQ_MAX_TOKENS) -->"
+        truncated = data.get("stop_reason") == "max_tokens"
     else:
         choice = (data.get("choices") or [{}])[0]
         text = (choice.get("message") or {}).get("content") or ""
-        if choice.get("finish_reason") == "length":
-            text += "\n\n<!-- saída truncada pelo limite de tokens (ARQ_MAX_TOKENS) -->"
+        truncated = choice.get("finish_reason") == "length"
+    if truncated:
+        text += "\n\n<!-- saída truncada pelo limite de tokens (ARQ_MAX_TOKENS) -->"
     if not text.strip():
-        raise LLMError("o provedor devolveu uma resposta vazia")
+        raise LLMError("resposta vazia")
     return text
+
+
+def complete(configs, system, user, timeout=600):
+    """Try each provider in order; return the first successful text."""
+    if isinstance(configs, dict):  # single config (backwards compatible)
+        configs = [configs]
+    failures = []
+    for cfg in configs:
+        try:
+            return _call(cfg, system, user, timeout)
+        except LLMError as exc:
+            failures.append(f"{cfg['name']}: {exc}")
+    raise LLMError("todos os provedores falharam — " + " | ".join(failures))

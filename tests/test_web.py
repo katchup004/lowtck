@@ -166,7 +166,7 @@ def wait_idle(pid, timeout=10):
 class AutoRunTests(unittest.TestCase):
     def setUp(self):
         self._orig = (server.LLM_CONFIG, server.llm.complete)
-        server.LLM_CONFIG = {"provider": "anthropic", "model": "m", "key": "k"}
+        server.LLM_CONFIG = [{"name": "fake", "model": "m"}]
 
     def tearDown(self):
         server.LLM_CONFIG, server.llm.complete = self._orig
@@ -214,7 +214,7 @@ class AutoRunTests(unittest.TestCase):
         p = server.create_project({"name": "Manual"})
         started, reason = server.start_pipeline(p["id"], 1)
         self.assertFalse(started)
-        self.assertIn("ARQ_API_KEY", reason)
+        self.assertIn("ARQ_PROVIDER", reason)
         self.assertEqual(server.get_project(p["id"])["agents"]["1"]["status"], "pending")
 
     def test_reset_stale_running_on_startup(self):
@@ -225,16 +225,93 @@ class AutoRunTests(unittest.TestCase):
 
 
 class LLMConfigTests(unittest.TestCase):
-    def test_config_from_env(self):
-        from llm import load_config, public_config
+    def test_anthropic_needs_key_and_model(self):
+        from llm import load_config
         self.assertIsNone(load_config({}))
+        self.assertIsNone(load_config({"ARQ_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "sk"}))
         cfg = load_config({"ANTHROPIC_API_KEY": "sk", "ARQ_MODEL": "m1"})
-        self.assertEqual(cfg["provider"], "anthropic")
-        self.assertNotIn("sk", json.dumps(public_config(cfg)))
-        cfg = load_config({"ARQ_PROVIDER": "openai", "OPENAI_API_KEY": "sk", "ARQ_MODEL": "gpt"})
-        self.assertEqual(cfg["base_url"], "https://api.openai.com")
-        with self.assertRaises(Exception):
-            load_config({"ARQ_PROVIDER": "xyz", "ARQ_API_KEY": "a", "ARQ_MODEL": "m"})
+        self.assertEqual(cfg[0]["kind"], "anthropic")
+
+    def test_free_provider_uses_catalog_defaults(self):
+        from llm import load_config, public_config
+        cfg = load_config({"ARQ_PROVIDER": "groq", "GROQ_API_KEY": "gsk_secret"})
+        self.assertEqual(cfg[0]["base_url"], "https://api.groq.com/openai/v1")
+        self.assertTrue(cfg[0]["model"])
+        self.assertNotIn("gsk_secret", json.dumps(public_config(cfg)))
+
+    def test_chain_skips_missing_keys_and_keeps_order(self):
+        from llm import load_config
+        cfg = load_config({"ARQ_PROVIDER": "openrouter,groq,mistral-ai",
+                           "GROQ_API_KEY": "g", "MISTRAL_API_KEY": "m"})
+        self.assertEqual([c["name"] for c in cfg], ["groq", "mistral-ai"])
+        self.assertTrue(any("openrouter" in e for e in load_config.last_errors))
+
+    def test_unknown_provider_is_reported(self):
+        from llm import load_config
+        self.assertIsNone(load_config({"ARQ_PROVIDER": "nope", "ARQ_API_KEY": "x"}))
+        self.assertIn("desconhecido", load_config.last_errors[0])
+
+    def test_url_building_for_openai_style_bases(self):
+        import llm
+        seen = []
+
+        class Resp:
+            def __init__(self, body): self.body = body
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return self.body
+
+        def fake_urlopen(req, timeout=None):
+            seen.append(req.full_url)
+            return Resp(json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode())
+
+        orig = llm.urllib.request.urlopen
+        llm.urllib.request.urlopen = fake_urlopen
+        try:
+            base = {"name": "t", "kind": "openai", "key": "k", "model": "m", "max_tokens": 10}
+            llm._call({**base, "base_url": "https://api.groq.com/openai/v1"}, "s", "u", 5)
+            llm._call({**base, "base_url": "https://api.openai.com/v1"}, "s", "u", 5)
+            llm._call({**base, "base_url": "https://host.example"}, "s", "u", 5)
+            llm._call({**base, "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"}, "s", "u", 5)
+        finally:
+            llm.urllib.request.urlopen = orig
+        self.assertEqual(seen, [
+            "https://api.groq.com/openai/v1/chat/completions",
+            "https://api.openai.com/v1/chat/completions",
+            "https://host.example/v1/chat/completions",
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        ])
+
+    def test_complete_falls_back_to_next_provider(self):
+        import llm
+        calls = []
+
+        def fake_call(cfg, system, user, timeout):
+            calls.append(cfg["name"])
+            if cfg["name"] == "first":
+                raise llm.LLMError("HTTP 429: rate limit")
+            return "resposta-do-segundo"
+
+        orig = llm._call
+        llm._call = fake_call
+        try:
+            out = llm.complete([{"name": "first"}, {"name": "second"}], "s", "u")
+        finally:
+            llm._call = orig
+        self.assertEqual(out, "resposta-do-segundo")
+        self.assertEqual(calls, ["first", "second"])
+
+    def test_complete_reports_all_failures(self):
+        import llm
+        orig = llm._call
+        llm._call = lambda *a: (_ for _ in ()).throw(llm.LLMError("HTTP 401"))
+        try:
+            with self.assertRaises(llm.LLMError) as ctx:
+                llm.complete([{"name": "a"}, {"name": "b"}], "s", "u")
+        finally:
+            llm._call = orig
+        self.assertIn("a: HTTP 401", str(ctx.exception))
+        self.assertIn("b: HTTP 401", str(ctx.exception))
 
 
 if __name__ == "__main__":

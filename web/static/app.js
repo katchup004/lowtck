@@ -108,8 +108,9 @@ let aiConfig = { configured: false };
 async function loadConfig() {
   aiConfig = await api("GET", "/api/config");
   $("#ai-badge").textContent = aiConfig.configured
-    ? `IA automática: ${aiConfig.provider} · ${aiConfig.model}`
-    : "IA automática desativada — defina ARQ_API_KEY e ARQ_MODEL";
+    ? `IA automática: ${aiConfig.providers.map((p) => `${p.name} · ${p.model}`).join(" → ")}`
+    : "IA automática desativada — veja ARQ_PROVIDER no README";
+  $("#ai-badge").title = (aiConfig.skipped || []).join("\n");
   $("#ai-badge").className = "badge-ai " + (aiConfig.configured ? "on" : "off");
 }
 
