@@ -29,6 +29,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 import llm
+import pdf
 from store import JsonFile
 
 REPO = Path(__file__).resolve().parent.parent
@@ -337,6 +338,8 @@ def get_project(project_id):
         return None
     project = copy.deepcopy(project)
     project["agg"] = {str(n): _agg_status(project, n) for n in range(1, 7)}
+    with _active_lock:
+        project["running"] = project_id in _active_runs
     return project
 
 
@@ -395,6 +398,66 @@ def save_track_output(project_id, slug, number, content, status):
     if PROJECTS_DB.update(mutate) is None:
         return None
     return get_project(project_id)
+
+
+STATUS_PT = {"pending": "Pendente", "running": "Em execução", "done": "Concluído",
+             "approved": "Aprovado", "error": "Erro"}
+
+
+def _write_markdown(doc, text):
+    """Render the agent's markdown-ish output as readable PDF text (no markup)."""
+    for raw in text.splitlines():
+        line = raw.strip().replace("**", "").replace("__", "").replace("`", "")
+        if not line:
+            doc.space(4)
+        elif line.startswith("#"):
+            doc.paragraph(line.lstrip("#").strip(), size=11.5, font="F2")
+        elif line.startswith(("- ", "* ")):
+            doc.bullet(line[2:].strip())
+        else:
+            doc.paragraph(line)
+
+
+def project_report(project_id):
+    """Return the PDF bytes with the project data and every provider's outputs."""
+    project = get_project(project_id)
+    if project is None:
+        return None
+    inputs = project["inputs"]
+    doc = pdf.PdfDocument()
+    doc.title(inputs["name"])
+    tracks = list(project["tracks"].values())
+    doc.paragraph(f"Gerado em {time.strftime('%d/%m/%Y %H:%M')} · provedores: "
+                  + (", ".join(t["provider"] for t in tracks) or "nenhum"), size=9)
+    doc.heading("Dados do projeto")
+    labels = {"niche": "Nicho", "problem": "Problema", "audience": "Público-alvo", "product": "Produto",
+              "price": "Preço", "language": "Idioma", "platform": "Plataforma", "assets": "Assets",
+              "competitors": "Concorrentes"}
+    for field, label in labels.items():
+        if inputs.get(field):
+            doc.bullet(f"{label}: {inputs[field]}")
+    enabled = [int(n) for n in project["enabled_agents"]]
+    doc.paragraph("Agentes ativos: " + ", ".join(f"{n} ({AGENT_NAMES[n]})" for n in enabled), size=9.5)
+
+    for track in tracks:
+        doc.page_break()
+        doc.title(f"Provedor: {track['provider']}")
+        doc.paragraph(f"Modelo: {track.get('model') or 'manual (sem provedor)'}", size=10)
+        for n in range(1, 7):
+            state = track["agents"][str(n)]
+            status = "Desativado" if n not in enabled else STATUS_PT.get(state["status"], state["status"])
+            doc.heading(f"Agente {n} · {AGENT_NAMES[n]} — {status}", size=12.5)
+            if n not in enabled:
+                doc.paragraph("Não executado nesta execução.", size=10)
+                continue
+            if state.get("error"):
+                doc.paragraph(f"Erro: {state['error']}", size=10)
+            if state.get("output"):
+                _write_markdown(doc, state["output"])
+            elif not state.get("error"):
+                doc.paragraph("Sem saída ainda.", size=10)
+    filename = "".join(c if c.isalnum() or c in "-_" else "-" for c in project_id)
+    return doc.to_bytes(), f"{filename}.pdf"
 
 
 AUTO_INSTRUCTION = (
@@ -495,23 +558,29 @@ def _run_track(project_id, slug, cfg, numbers):
         )
 
 
+def _ensure_tracks(project_id, configs):
+    """One track per configured provider. Drops the empty legacy 'manual' track."""
+    def mutate(db):
+        proj = db["projects"].get(project_id)
+        if proj is None:
+            return
+        for cfg in configs:
+            if cfg["name"] not in proj["tracks"]:
+                proj["tracks"][cfg["name"]] = _new_track(cfg["name"], cfg["model"])
+            else:
+                proj["tracks"][cfg["name"]]["model"] = cfg["model"]
+        manual = proj["tracks"].get(MANUAL_TRACK)
+        if manual is not None and not any(a["output"] for a in manual["agents"].values()):
+            del proj["tracks"][MANUAL_TRACK]
+    PROJECTS_DB.update(mutate)
+
+
 def _run_pipeline(project_id, start, configs):
     try:
         project = get_project(project_id)
         if project is None:
             return
         numbers = [n for n in project["enabled_agents"] if n >= start]
-        # ensure a track exists for every configured provider (keys can be added later)
-        def ensure(db):
-            proj = db["projects"].get(project_id)
-            if proj is None:
-                return
-            for cfg in configs:
-                if cfg["name"] not in proj["tracks"]:
-                    proj["tracks"][cfg["name"]] = _new_track(cfg["name"], cfg["model"])
-                else:
-                    proj["tracks"][cfg["name"]]["model"] = cfg["model"]
-        PROJECTS_DB.update(ensure)
         threads = [
             threading.Thread(target=_run_track, args=(project_id, cfg["name"], cfg, numbers), daemon=True)
             for cfg in configs
@@ -538,6 +607,8 @@ def start_pipeline(project_id, start=1):
         if project_id in _active_runs:
             return False, "o projeto já está em execução"
         _active_runs.add(project_id)
+    # Create every provider track now, so the response already lists them all.
+    _ensure_tracks(project_id, LLM_CONFIG)
     threading.Thread(target=_run_pipeline, args=(project_id, start, list(LLM_CONFIG)), daemon=True).start()
     names = ", ".join(c["name"] for c in LLM_CONFIG)
     return True, f"execução iniciada em paralelo: {names}"
@@ -674,12 +745,14 @@ class Handler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
     # -- helpers -----------------------------------------------------------
-    def _send(self, status, body, ctype="application/json; charset=utf-8"):
+    def _send(self, status, body, ctype="application/json; charset=utf-8", extra_headers=None):
         raw = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -749,6 +822,14 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 project = get_project(m.group(1))
                 return self._json(200, project) if project else self._error(404, "project not found")
+            m = re.fullmatch(r"/api/projects/([a-z0-9-]+)/pdf", path)
+            if m:
+                built = project_report(m.group(1))
+                if built is None:
+                    return self._error(404, "project not found")
+                data, filename = built
+                return self._send(200, data, ctype="application/pdf",
+                                  extra_headers={"Content-Disposition": f'attachment; filename="{filename}"'})
             m = re.fullmatch(r"/api/projects/([a-z0-9-]+)/prompt/(\d+)", path)
             if m:
                 query = parse_qs(urlparse(self.path).query)
