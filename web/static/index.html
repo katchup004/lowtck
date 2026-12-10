@@ -3,101 +3,191 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Arquiteto de Ofertas — Gerenciador de Agentes</title>
+  <title>Arquiteto de Ofertas</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f5a524'/%3E%3Ctext x='16' y='22' font-size='15' font-family='Arial' font-weight='700' text-anchor='middle' fill='%23111'%3EAO%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">Arquiteto de Ofertas <span>gerenciador de agentes</span></div>
-    <nav class="tabs">
-      <button class="tab active" data-tab="agents">Agentes</button>
-      <button class="tab" data-tab="projects">Projetos</button>
-    </nav>
-    <span id="ai-badge" class="badge-ai off">verificando IA…</span>
-  </header>
-
-  <main>
-    <!-- AGENTES -->
-    <section id="tab-agents" class="view active">
-      <aside class="sidebar" id="section-list"></aside>
-      <div class="panel">
-        <div id="agent-empty" class="empty">Selecione um agente ou seção à esquerda.</div>
-        <div id="agent-editor" class="hidden">
-          <div class="panel-head">
-            <div>
-              <h2 id="agent-title"></h2>
-              <p class="muted" id="agent-meta"></p>
-            </div>
-            <div class="actions">
-              <button id="agent-reload" class="btn ghost">Recarregar</button>
-              <button id="agent-save" class="btn primary">Salvar alterações</button>
-            </div>
-          </div>
-          <textarea id="agent-body" class="editor" spellcheck="false"></textarea>
-          <p class="muted small" id="agent-status"></p>
-        </div>
-      </div>
-    </section>
-
-    <!-- PROJETOS -->
-    <section id="tab-projects" class="view">
-      <aside class="sidebar">
-        <button id="new-project" class="btn primary full">+ Novo projeto</button>
-        <div id="project-list" class="list"></div>
-      </aside>
-      <div class="panel">
-        <div id="project-empty" class="empty">Crie um projeto ou selecione um existente para acompanhar o pipeline de 6 agentes.</div>
-
-        <form id="project-form" class="hidden form-grid">
-          <h2 class="span-2" id="form-title">Novo projeto</h2>
-          <label class="span-2">Nome do projeto *<input name="name" required></label>
-          <label>Nicho/Mercado<input name="niche"></label>
-          <label>Tipo de produto<input name="product" placeholder="ebook, curso em vídeo, protocolo..."></label>
-          <label class="span-2">Problema específico<textarea name="problem" rows="2"></textarea></label>
-          <label>Público-alvo<input name="audience"></label>
-          <label>Preço (front-end)<input name="price" placeholder="R$47"></label>
-          <label>Idioma<input name="language" value="pt-BR"></label>
-          <label>Plataforma de venda<input name="platform" placeholder="Hotmart, Kiwify..."></label>
-          <label class="span-2">Assets existentes<textarea name="assets" rows="2"></textarea></label>
-          <label class="span-2">Concorrentes conhecidos<textarea name="competitors" rows="2"></textarea></label>
-          <div class="actions span-2">
-            <button type="button" id="form-cancel" class="btn ghost">Cancelar</button>
-            <button type="submit" class="btn primary">Criar projeto</button>
-          </div>
-        </form>
-
-        <div id="project-detail" class="hidden">
-          <div class="panel-head">
-            <div>
-              <h2 id="project-title"></h2>
-              <p class="muted" id="project-meta"></p>
-            </div>
-            <div class="actions">
-              <button id="project-edit" class="btn ghost">Editar inputs</button>
-              <button id="project-delete" class="btn danger">Excluir</button>
-            </div>
-          </div>
-          <div id="pipeline"></div>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <div id="modal" class="modal hidden">
-    <div class="modal-card">
-      <div class="panel-head">
-        <h2 id="modal-title"></h2>
-        <button class="btn ghost" id="modal-close">Fechar</button>
-      </div>
-      <p class="muted small" id="modal-hint"></p>
-      <textarea id="modal-text" class="editor" spellcheck="false"></textarea>
-      <div class="actions">
-        <button class="btn primary" id="modal-copy">Copiar</button>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">AO</div>
+      <div>
+        <div class="brand-title">Arquiteto de Ofertas</div>
+        <div class="brand-sub">Gerenciador de agentes</div>
       </div>
     </div>
-  </div>
 
-  <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js"></script>
+    <nav class="nav">
+      <a class="nav-item" href="#/projects" data-nav="projects"><span class="nav-ico">▦</span>Projetos</a>
+      <a class="nav-item" href="#/agents" data-nav="agents"><span class="nav-ico">✎</span>Agentes</a>
+      <a class="nav-item" href="#/keys" data-nav="keys"><span class="nav-ico">⚿</span>Chaves de API</a>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="ai-card" id="ai-card">
+        <div class="ai-label">Execução automática</div>
+        <div class="ai-value" id="ai-value">verificando…</div>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- PROJETOS: lista -->
+    <section class="view" id="view-projects">
+      <header class="page-head">
+        <div>
+          <h1>Projetos</h1>
+          <p class="sub">Cada projeto percorre os 6 agentes, do mercado ao tráfego pago.</p>
+        </div>
+        <button class="btn primary" id="btn-new-project">+ Novo projeto</button>
+      </header>
+      <div class="grid" id="projects-grid"></div>
+      <div class="empty-state hidden" id="projects-empty">
+        <div class="empty-title">Nenhum projeto ainda</div>
+        <p>Crie um projeto com a ideia do produto. Os agentes podem rodar automaticamente se houver uma chave configurada.</p>
+        <button class="btn primary" id="btn-new-project-2">Criar primeiro projeto</button>
+      </div>
+    </section>
+
+    <!-- PROJETOS: formulário -->
+    <section class="view" id="view-project-form">
+      <header class="page-head">
+        <div>
+          <a class="back" href="#/projects">← Projetos</a>
+          <h1 id="form-title">Novo projeto</h1>
+          <p class="sub">Estes dados alimentam todos os agentes.</p>
+        </div>
+      </header>
+      <form id="project-form" class="card form-card">
+        <fieldset>
+          <legend>Produto</legend>
+          <div class="form-grid">
+            <label class="span-2">Nome do projeto *<input name="name" required placeholder="Ex.: Zumbido Sem Fim"></label>
+            <label>Nicho / mercado<input name="niche" placeholder="Ex.: Saúde"></label>
+            <label>Tipo de produto<input name="product" placeholder="ebook, curso em vídeo, protocolo…"></label>
+            <label class="span-2">Problema específico<textarea name="problem" rows="2" placeholder="Qual dor o produto resolve?"></textarea></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Venda</legend>
+          <div class="form-grid">
+            <label>Preço (front-end)<input name="price" placeholder="R$47"></label>
+            <label>Idioma<input name="language" value="pt-BR"></label>
+            <label>Plataforma<input name="platform" placeholder="Hotmart, Kiwify…"></label>
+            <label>Público-alvo<input name="audience" placeholder="Mulheres 40–60, classe B/C…"></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Contexto</legend>
+          <div class="form-grid">
+            <label class="span-2">Assets existentes<textarea name="assets" rows="2" placeholder="Depoimentos, conteúdo, autoridade…"></textarea></label>
+            <label class="span-2">Concorrentes conhecidos<textarea name="competitors" rows="2"></textarea></label>
+          </div>
+        </fieldset>
+        <div class="form-actions">
+          <a class="btn ghost" id="form-cancel" href="#/projects">Cancelar</a>
+          <button class="btn primary" type="submit" id="form-submit">Criar projeto</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- PROJETOS: detalhe -->
+    <section class="view" id="view-project-detail">
+      <header class="page-head">
+        <div>
+          <a class="back" href="#/projects">← Projetos</a>
+          <h1 id="project-title"></h1>
+          <div class="chips" id="project-chips"></div>
+        </div>
+        <div class="actions">
+          <button class="btn ghost" id="project-edit">Editar dados</button>
+          <button class="btn danger" id="project-delete">Excluir</button>
+          <button class="btn primary" id="project-run">▶ Executar pipeline</button>
+        </div>
+      </header>
+
+      <div class="card stepper-card">
+        <div class="stepper" id="stepper"></div>
+        <div class="summary" id="project-summary"></div>
+      </div>
+
+      <div class="notice hidden" id="project-notice"></div>
+      <div id="agent-cards"></div>
+    </section>
+
+    <!-- AGENTES -->
+    <section class="view" id="view-agents">
+      <header class="page-head">
+        <div>
+          <h1>Agentes</h1>
+          <p class="sub">Edite as instruções de cada agente e das seções gerais. Cada salvamento gera um backup.</p>
+        </div>
+      </header>
+      <div class="split">
+        <aside class="card list-card" id="section-list"></aside>
+        <div class="card editor-card">
+          <div id="agent-empty" class="empty-inline">Selecione um agente ou seção à esquerda.</div>
+          <div id="agent-editor" class="hidden">
+            <div class="editor-head">
+              <div>
+                <h2 id="agent-title"></h2>
+                <p class="muted" id="agent-meta"></p>
+              </div>
+              <div class="actions">
+                <button class="btn ghost" id="agent-reload">Descartar mudanças</button>
+                <button class="btn primary" id="agent-save">Salvar</button>
+              </div>
+            </div>
+            <textarea id="agent-body" class="editor" spellcheck="false"></textarea>
+            <p class="muted small" id="agent-status"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAVES -->
+    <section class="view" id="view-keys">
+      <header class="page-head">
+        <div>
+          <h1>Chaves de API</h1>
+          <p class="sub">Cole aqui as chaves dos provedores. Ficam salvas neste computador, em <code>data/settings.json</code>.</p>
+        </div>
+      </header>
+      <div class="notice warn hidden" id="keys-remote">
+        Você está acessando por um endereço remoto (ex.: prévia). Por segurança, as chaves só podem ser alteradas em
+        <strong>http://localhost:8000</strong> no seu computador. Aqui você só vê o status.
+      </div>
+      <div class="card info-card">
+        <div><strong>Como funciona</strong></div>
+        <ul>
+          <li>Os provedores com chave são usados na ordem da lista; se um falhar ou atingir o limite, o próximo é tentado.</li>
+          <li>As chaves nunca voltam para a tela inteiras: só os últimos 4 caracteres aparecem.</li>
+          <li>Use <em>Testar</em> para confirmar que a chave funciona antes de rodar um projeto.</li>
+        </ul>
+      </div>
+      <div class="provider-grid" id="provider-grid"></div>
+    </section>
+  </main>
+</div>
+
+<div class="modal hidden" id="modal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div>
+        <h2 id="modal-title"></h2>
+        <p class="muted small" id="modal-hint"></p>
+      </div>
+      <button class="btn ghost" id="modal-close">Fechar</button>
+    </div>
+    <textarea id="modal-text" class="editor" spellcheck="false"></textarea>
+    <div class="modal-actions">
+      <button class="btn primary" id="modal-copy">Copiar</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast hidden" id="toast"></div>
+<script src="/static/app.js"></script>
 </body>
 </html>

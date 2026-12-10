@@ -98,12 +98,38 @@ def available_providers():
     return items
 
 
-def _resolve(name, env):
+def model_env_name(slug):
+    """Per-provider model override, e.g. ARQ_MODEL_GROQ or ARQ_MODEL_Z_AI_ZHIPU_AI."""
+    return "ARQ_MODEL_" + re.sub(r"\W", "_", slug).upper()
+
+
+def provider_catalog():
+    """Every provider the UI can configure, with the info needed to show it."""
+    items = []
+    for slug, spec in BUILTIN.items():
+        items.append({"slug": slug, "name": slug.capitalize(), "key_env": spec["key_env"],
+                      "default_model": "", "api_key_url": "", "free_models": None,
+                      "base_url": spec["base_url"], "builtin": True})
+    for slug, prov in _catalog().items():
+        items.append({"slug": slug, "name": prov["name"], "key_env": prov["key_env"],
+                      "default_model": prov.get("default_model", ""),
+                      "api_key_url": prov.get("api_key_url", ""),
+                      "free_models": prov.get("free_models"), "base_url": prov["base_url"],
+                      "builtin": False})
+    return items
+
+
+def resolve_provider(slug, env, single=True):
+    """Public wrapper: the config for one provider, or raises LLMError."""
+    return _resolve(slug, env, single=single)
+
+
+def _resolve(name, env, single=False):
     max_tokens = int(env.get("ARQ_MAX_TOKENS") or 16000)
     if name in BUILTIN:
         spec = BUILTIN[name]
         key = env.get("ARQ_API_KEY") or env.get(spec["key_env"])
-        model = env.get("ARQ_MODEL")
+        model = env.get(model_env_name(name)) or (env.get("ARQ_MODEL") if single else None)
         if not key:
             raise LLMError(f"{name}: defina ARQ_API_KEY ou {spec['key_env']}")
         if not model:
@@ -117,7 +143,7 @@ def _resolve(name, env):
     key = env.get(prov["key_env"])
     if not key:
         raise LLMError(f"{name}: defina {prov['key_env']}")
-    model = env.get("ARQ_MODEL") if len([x for x in (env.get("ARQ_PROVIDER") or "").split(",") if x.strip()]) == 1 else None
+    model = env.get(model_env_name(name)) or (env.get("ARQ_MODEL") if single else None)
     model = model or prov.get("default_model")
     if not model:
         raise LLMError(f"{name}: defina ARQ_MODEL (o catálogo não traz um modelo padrão)")
@@ -143,9 +169,10 @@ def load_config(env=None):
     env = dict(env)
     env["ARQ_PROVIDER"] = ",".join(names)
     configs, errors = [], []
+    single = len(names) == 1
     for name in names:
         try:
-            configs.append(_resolve(name, env))
+            configs.append(_resolve(name, env, single=single))
         except LLMError as exc:
             errors.append(str(exc))
     load_config.last_errors = errors

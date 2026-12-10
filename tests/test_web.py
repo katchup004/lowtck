@@ -1,5 +1,6 @@
 """Tests for the agent web manager. Run: python3 -m unittest discover -s tests -v"""
 import importlib
+import urllib.error
 import tempfile
 import json
 import os
@@ -108,6 +109,7 @@ class HttpTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.httpd.shutdown()
+        cls.httpd.server_close()
 
     def req(self, method, path, body=None):
         data = json.dumps(body).encode() if body is not None else None
@@ -215,7 +217,7 @@ class AutoRunTests(unittest.TestCase):
         p = server.create_project({"name": "Manual"})
         started, reason = server.start_pipeline(p["id"], 1)
         self.assertFalse(started)
-        self.assertIn("ARQ_PROVIDER", reason)
+        self.assertIn("Chaves de API", reason)
         self.assertEqual(server.get_project(p["id"])["agents"]["1"]["status"], "pending")
 
     def test_reset_stale_running_on_startup(self):
@@ -223,6 +225,119 @@ class AutoRunTests(unittest.TestCase):
         server._set_agent_state(p["id"], "1", status="running")
         server.reset_stale_runs()
         self.assertEqual(server.get_project(p["id"])["agents"]["1"]["status"], "pending")
+
+
+class StorageTests(unittest.TestCase):
+    def test_projects_are_stored_in_json(self):
+        p = server.create_project({"name": "Json Store"})
+        data = json.loads((TMP / "data" / "projects.json").read_text(encoding="utf-8"))
+        self.assertIn(p["id"], data["projects"])
+        server.save_agent_output(p["id"], 1, "CONTEUDO", "done")
+        data = json.loads((TMP / "data" / "projects.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["projects"][p["id"]]["agents"]["1"]["output"], "CONTEUDO")
+        self.assertTrue(server.delete_project(p["id"]))
+        data = json.loads((TMP / "data" / "projects.json").read_text(encoding="utf-8"))
+        self.assertNotIn(p["id"], data["projects"])
+
+    def test_corrupt_json_is_reported_not_overwritten(self):
+        from store import JsonFile
+        path = TMP / "broken.json"
+        path.write_text("{não é json", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            JsonFile(path, {}).read()
+        self.assertEqual(path.read_text(encoding="utf-8"), "{não é json")
+
+    def test_migrates_legacy_project_folders(self):
+        legacy = TMP / "legacy_data" / "projects" / "velho-abc123"
+        legacy.mkdir(parents=True)
+        (legacy / "project.json").write_text(json.dumps({
+            "id": "velho-abc123", "created": "2026-01-01T00:00:00",
+            "inputs": {"name": "Velho", "niche": "x"},
+            "agents": {"1": {"status": "approved"}, "2": {"status": "pending"}},
+        }), encoding="utf-8")
+        (legacy / "agent-1.md").write_text("SAIDA ANTIGA", encoding="utf-8")
+        from store import JsonFile
+        orig = server.PROJECTS_DB
+        server.PROJECTS_DB = JsonFile(TMP / "legacy_data" / "projects.json", {"version": 1, "projects": {}})
+        orig_dir = server.DATA_DIR
+        server.DATA_DIR = TMP / "legacy_data"
+        try:
+            self.assertEqual(server.migrate_legacy_projects(), 1)
+            project = server.get_project("velho-abc123")
+            self.assertEqual(project["agents"]["1"]["output"], "SAIDA ANTIGA")
+            self.assertEqual(project["agents"]["2"]["output"], "")
+            self.assertFalse((TMP / "legacy_data" / "projects").exists())
+        finally:
+            server.PROJECTS_DB = orig
+            server.DATA_DIR = orig_dir
+
+
+class SettingsTests(unittest.TestCase):
+    def setUp(self):
+        self._orig_cfg = server.LLM_CONFIG
+        self._settings_path = server.SETTINGS.path
+        if self._settings_path.exists():
+            self._settings_path.unlink()
+        for var in ("GROQ_API_KEY", "OPENROUTER_API_KEY"):
+            os.environ.pop(var, None)
+
+    def tearDown(self):
+        server.LLM_CONFIG = self._orig_cfg
+        if self._settings_path.exists():
+            self._settings_path.unlink()
+
+    def test_key_saved_masked_and_used_for_provider_chain(self):
+        item = server.save_provider_settings("groq", {"api_key": "gsk_TESTE_1234567890"})
+        self.assertTrue(item["configured"])
+        self.assertEqual(item["source"], "interface")
+        self.assertEqual(item["masked_key"], "••••7890")
+        self.assertNotIn("TESTE_12", json.dumps(server.provider_status()))
+        stored = json.loads(self._settings_path.read_text(encoding="utf-8"))
+        self.assertEqual(stored["keys"]["GROQ_API_KEY"], "gsk_TESTE_1234567890")
+        self.assertEqual([c["name"] for c in server.LLM_CONFIG], ["groq"])
+
+    def test_clear_key_and_model_override(self):
+        server.save_provider_settings("groq", {"api_key": "gsk_TESTE_1234567890", "model": "meu-modelo"})
+        self.assertEqual(server.LLM_CONFIG[0]["model"], "meu-modelo")
+        item = server.save_provider_settings("groq", {"clear_key": True, "model": ""})
+        self.assertFalse(item["configured"])
+        self.assertIsNone(server.LLM_CONFIG)
+
+    def test_rejects_invalid_key_and_unknown_provider(self):
+        with self.assertRaises(ValueError):
+            server.save_provider_settings("groq", {"api_key": "curta"})
+        with self.assertRaises(ValueError):
+            server.save_provider_settings("groq", {"api_key": "com espaco dentro"})
+        with self.assertRaises(KeyError):
+            server.save_provider_settings("nao-existe", {"api_key": "x" * 20})
+
+    def test_settings_endpoint_refused_from_non_local_host(self):
+        import urllib.request
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        try:
+            body = json.dumps({"api_key": "gsk_TESTE_1234567890"}).encode()
+            req = urllib.request.Request(f"{base}/api/settings/providers/groq", data=body, method="PUT",
+                                         headers={"Content-Type": "application/json",
+                                                  "Host": "5000-abc.e2b.app"})
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req)
+            self.assertEqual(ctx.exception.code, 403)
+            self.assertFalse(self._settings_path.exists())
+
+            req = urllib.request.Request(f"{base}/api/settings/providers/groq", data=body, method="PUT",
+                                         headers={"Content-Type": "application/json", "Host": "localhost:8000"})
+            with urllib.request.urlopen(req) as resp:
+                self.assertEqual(resp.status, 200)
+            self.assertTrue(self._settings_path.exists())
+            # reading the status (masked) is allowed everywhere
+            req = urllib.request.Request(f"{base}/api/settings/providers", headers={"Host": "5000-abc.e2b.app"})
+            with urllib.request.urlopen(req) as resp:
+                self.assertNotIn(b"TESTE_12", resp.read())
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 class LLMConfigTests(unittest.TestCase):
