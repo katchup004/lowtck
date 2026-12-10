@@ -293,6 +293,90 @@ class AutoRunTests(unittest.TestCase):
         self.assertEqual(server.get_project(p["id"])["tracks"]["alpha"]["agents"]["1"]["status"], "pending")
 
 
+class ParallelAndReportTests(unittest.TestCase):
+    def setUp(self):
+        self._orig = (server.LLM_CONFIG, server.llm.complete)
+        server.LLM_CONFIG = [dict(c) for c in TWO_PROVIDERS]
+
+    def tearDown(self):
+        server.LLM_CONFIG, server.llm.complete = self._orig
+
+    def test_both_providers_are_in_flight_at_the_same_time(self):
+        # Each provider's first agent must wait for the other one. If the
+        # providers ran one after the other, the barrier would time out.
+        barrier = threading.Barrier(2, timeout=5)
+        seen = []
+
+        def fake(configs, system, user, timeout=600):
+            n = [i for i in range(1, 7) if f"## Instruções do Agente {i}" in system][0]
+            if n == 1:
+                barrier.wait()
+            seen.append((configs[0]["name"], n))
+            return f"OK-{configs[0]['name']}-{n}"
+
+        server.llm.complete = fake
+        p = server.create_project({"name": "Paralelo"})
+        started, reason = server.start_pipeline(p["id"], 1)
+        self.assertTrue(started)
+        wait_idle(p["id"])
+        project = server.get_project(p["id"])
+        for slug in ("alpha", "beta"):
+            self.assertEqual(project["tracks"][slug]["agents"]["1"]["status"], "done", slug)
+            self.assertEqual(project["tracks"][slug]["agents"]["6"]["output"], f"OK-{slug}-6")
+        self.assertFalse(project["running"])
+
+    def test_both_tracks_exist_right_after_start_and_empty_manual_track_is_removed(self):
+        server.llm.complete = FakeLLM()
+        p = server.create_project({"name": "Sem manual"})
+        # a project created before any provider existed has an empty legacy track
+        server.PROJECTS_DB.update(lambda db: db["projects"][p["id"]]["tracks"].__setitem__(
+            "manual", server._new_track("manual")))
+        server.start_pipeline(p["id"], 1)
+        project = server.get_project(p["id"])  # read straight after the start call
+        self.assertEqual(sorted(project["tracks"]), ["alpha", "beta"])
+        self.assertTrue(project["running"])
+        wait_idle(p["id"])
+
+    def test_pdf_contains_each_provider_output_separately(self):
+        server.llm.complete = FakeLLM(fail={("beta", 2)})
+        p = server.create_project({"name": "Relatório", "niche": "Saúde"})
+        server.start_pipeline(p["id"], 1)
+        wait_idle(p["id"])
+        data, filename = server.project_report(p["id"])
+        self.assertTrue(data.startswith(b"%PDF-1.4"))
+        self.assertTrue(data.rstrip().endswith(b"%%EOF"))
+        text = data.decode("cp1252", errors="replace")
+        self.assertIn("Provedor: alpha", text)
+        self.assertIn("Provedor: beta", text)
+        self.assertIn("SAIDA-alpha-1", text)
+        self.assertIn("SAIDA-beta-1", text)
+        self.assertIn("Erro: ", text)
+        self.assertIn("Relatório", text)
+        self.assertIn("Saúde", text)
+        self.assertTrue(filename.endswith(".pdf"))
+        # the xref table must point at real objects
+        start = int(data.rsplit(b"startxref", 1)[1].split()[0])
+        self.assertEqual(data[start:start + 4], b"xref")
+
+    def test_pdf_route_serves_attachment(self):
+        p = server.create_project({"name": "Rota PDF"})
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{httpd.server_address[1]}/api/projects/{p['id']}/pdf"
+            with urllib.request.urlopen(url) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers["Content-Type"], "application/pdf")
+                self.assertIn("attachment", resp.headers["Content-Disposition"])
+                self.assertTrue(resp.read().startswith(b"%PDF"))
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/api/projects/nao-existe/pdf")
+            self.assertEqual(ctx.exception.code, 404)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
 class StorageTests(unittest.TestCase):
     def test_projects_are_stored_in_json(self):
         p = server.create_project({"name": "Json Store"})

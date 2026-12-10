@@ -262,6 +262,7 @@ function renderProject() {
     <span><strong>${count("running")}</strong> em execução</span>
     <span><strong>${count("error")}</strong> com erro</span>`;
 
+  renderPdfLink();
   const runBtn = $("#project-run");
   runBtn.disabled = anyRunning || !state.aiConfigured;
   runBtn.textContent = anyRunning ? "Executando…" : `▶ Executar em ${tracks.length} provedor${tracks.length === 1 ? "" : "es"}`;
@@ -362,7 +363,19 @@ function agentCardHtml(p, n, tracks, enabled) {
 }
 
 function hasRunning() {
-  return !!state.project && trackList(state.project).some((t) => Object.values(t.agents).some((a) => a.status === "running"));
+  return !!state.project && (!!state.project.running ||
+    trackList(state.project).some((t) => Object.values(t.agents).some((a) => a.status === "running")));
+}
+
+// keep the project PDF link pointing at the current project; disabled while a run is active
+function renderPdfLink() {
+  const link = $("#project-pdf");
+  if (!state.project) return;
+  link.href = `/api/projects/${encodeURIComponent(state.project.id)}/pdf`;
+  const busy = hasRunning();
+  link.classList.toggle("disabled", busy);
+  link.setAttribute("aria-disabled", busy ? "true" : "false");
+  link.title = busy ? "Aguarde o fim da execução para gerar o PDF" : "Baixa um PDF com os dados e as saídas de cada provedor";
 }
 
 function stopPolling() {
@@ -466,6 +479,13 @@ async function runPipeline(from) {
 }
 
 $("#project-run").addEventListener("click", () => runPipeline(1));
+
+$("#project-pdf").addEventListener("click", (e) => {
+  if (hasRunning()) {
+    e.preventDefault();
+    toast("Aguarde o fim da execução para gerar o PDF", true);
+  }
+});
 
 $("#project-edit").addEventListener("click", () => {
   location.hash = `#/projects/${state.project.id}/edit`;
