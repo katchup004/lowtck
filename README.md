@@ -380,9 +380,10 @@ python3 web/server.py --host 127.0.0.1 --port 8000
 
 ### Telas
 
-- **Projetos:** cria projetos com os dados do produto, mostra o pipeline dos 6 agentes em etapas, executa tudo automaticamente (ou um agente por vez), permite editar as saídas e marcar cada etapa como concluída ou aprovada.
+- **Projetos:** cria projetos com os dados do produto e executa os agentes ativos. Cada provedor configurado vira uma **trilha** própria: as trilhas rodam em paralelo, com o mesmo projeto, e cada uma usa só o seu provedor. As saídas aparecem lado a lado, uma coluna por provedor, com status próprio, para comparação. Você pode editar as saídas e marcar cada uma como concluída ou aprovada.
+- **Agentes ativos por projeto:** a trilha padrão é formada pelos agentes **1 (Analista de Mercado), 2 (Copywriter de Produto), 5 (Diretor de Criativos) e 6 (Estrategista de Tráfego)**. Os agentes **3 (Roteirista & Copy de Vendas)** e **4 (Construtor de Página)** vêm **desligados** por padrão, porque os provedores gratuitos costumam responder 503 nesse volume. Ligue-os no formulário do projeto ou pelo botão em cada agente quando tiver uma API paga.
 - **Agentes:** edita as instruções dos 6 agentes e das seções gerais. Cada salvamento gera um backup em `data/backups/`.
-- **Chaves de API:** cole a chave de cada provedor, veja só os últimos 4 caracteres, troque ou remova a chave e teste a conexão. Você não precisa editar arquivos.
+- **Chaves de API:** cole a chave de cada provedor, veja só os últimos 4 caracteres, troque ou remova a chave e teste a conexão. Você não precisa editar arquivos. Um teste com 503 aparece em amarelo: a chave foi aceita e só o provedor está sobrecarregado.
 
 ### Onde ficam os dados
 
@@ -392,9 +393,10 @@ Tudo fica no seu computador, na pasta `data/` (ignorada pelo Git):
 |---|---|
 | `data/projects.json` | todos os projetos, seus inputs, status e as saídas de cada agente |
 | `data/settings.json` | chaves de API e modelos escolhidos (permissão 600 onde o sistema suporta) |
+| `data/projects_migrated/` | projetos da primeira versão, já importados |
 | `data/backups/` | cópias da skill antes de cada edição |
 
-Projetos criados pela versão anterior (pastas em `data/projects/`) são importados automaticamente na primeira inicialização e a pasta antiga é renomeada para `data/projects_migrated/`.
+Projetos criados por versões anteriores são convertidos automaticamente para o formato de trilhas na inicialização. Projetos da primeira versão (pastas em `data/projects/`) também são importados e a pasta antiga é renomeada para `data/projects_migrated/`.
 
 ### Segurança das chaves
 
@@ -405,11 +407,19 @@ Projetos criados pela versão anterior (pastas em `data/projects/`) são importa
 ### Configuração por variáveis (opcional)
 
 - `ARQ_PROVIDER`: ordem dos provedores, por exemplo `groq,openrouter`. Se vazio, usa todos os provedores com chave.
-- `ARQ_MODEL_<PROVEDOR>`: modelo de um provedor específico (a interface também grava isso na aba de chaves).
+- `ARQ_MODEL_<PROVEDOR>`: modelo de um provedor específico (a interface também grava isso na aba de chaves). Exemplo: `ARQ_MODEL_GROQ=openai/gpt-oss-20b`.
 - `ARQ_MAX_TOKENS`: limite de tokens por resposta (padrão 16000). Use um valor menor no plano gratuito.
 - `ARQ_API_KEY`, `ARQ_MODEL`, `ARQ_BASE_URL`: para `anthropic` e `openai`.
 
-Testes: `python3 -m unittest discover -s tests -v`
+Testes: `python3 -m unittest discover -s tests -v` (usam um provedor falso; nenhuma chave real é necessária).
+
+### Como funciona a execução por provedor
+
+1. Ao criar ou executar um projeto, o servidor lista os provedores com chave válida. Sem nenhum, o projeto fica em modo manual (use o botão **Prompt** e cole as saídas).
+2. Para cada provedor, cria-se uma trilha. Todas rodam **em paralelo**, cada uma com seu próprio modelo, sem misturar o contexto com as saídas das outras trilhas.
+3. Dentro de uma trilha, os agentes ativos rodam em ordem, e cada um recebe as saídas aprovadas ou concluídas anteriores **dessa mesma trilha**.
+4. Se um provedor falhar (por exemplo, 401), só a trilha dele para. As outras continuam.
+5. Ao reiniciar o servidor, qualquer status "em execução" volta para "pendente".
 
 
 ---
@@ -467,6 +477,7 @@ Os modelos padrão vêm do catálogo e não foram testados ao vivo; se um deles 
 
 - **`HTTP 403: error code: 1010`** — bloqueio do Cloudflare contra o cliente HTTP padrão do Python. Corrigido: as requisições agora enviam um User-Agent de navegador. Se continuar, atualize o código (`git pull`).
 - **`falha de rede: ... TLS/SSL connection has been closed`** — a máquina não consegue alcançar o host do provedor (firewall, proxy ou rede restrita). Teste em outra rede ou verifique o acesso ao domínio do provedor.
+- **Erro numa trilha** — a coluna daquele provedor mostra a mensagem. Você pode reexecutar a partir de um agente; as outras colunas não são afetadas.
 - **`HTTP 503` / `Overloaded`** — o provedor está sobrecarregado (fila cheia). A chave foi aceita; é um problema temporário do servidor. O sistema tenta de novo com espera curta e depois usa o próximo provedor. No teste de conexão, isso aparece como aviso amarelo, não como chave inválida.
 - **`HTTP 401`** — chave inválida ou revogada. Gere uma nova no site do provedor e atualize o `.env`.
 - **`HTTP 429`** — limite de tokens por minuto (TPM) do plano gratuito. Se o provedor indicar um tempo de espera curto (até 2 minutos), o sistema espera e tenta de novo sozinho. Se o limite for diário ou a espera for longa, passa para o próximo provedor configurado. Para reduzir o consumo por chamada, defina `ARQ_MAX_TOKENS=4000` no `.env`. Mais provedores em `ARQ_PROVIDER` também ajudam.

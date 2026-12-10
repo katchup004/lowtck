@@ -63,29 +63,47 @@ class SectionEditTests(unittest.TestCase):
 
 
 class ProjectTests(unittest.TestCase):
+    def setUp(self):
+        self._orig = server.LLM_CONFIG
+        server.LLM_CONFIG = None
+
+    def tearDown(self):
+        server.LLM_CONFIG = self._orig
+
     def test_pipeline_flow(self):
-        p = server.create_project({"name": "Zumbido Sem Fim", "niche": "Saúde", "price": "R$47"})
+        p = server.create_project({"name": "Zumbido Sem Fim", "niche": "Saúde"})
         pid = p["id"]
-        self.assertEqual(len(p["agents"]), 6)
+        self.assertEqual(p["enabled_agents"], [1, 2, 5, 6])
+        self.assertIn("manual", p["tracks"])
+        self.assertEqual(len(p["tracks"]["manual"]["agents"]), 6)
         self.assertTrue(pid.startswith("zumbido-sem-fim-"))
 
-        server.save_agent_output(pid, 1, "RELATORIO GO", "approved")
-        prompt = server.build_prompt(pid, 2)
+        server.save_track_output(pid, "manual", 1, "RELATORIO GO", "approved")
+        prompt = server.build_prompt(pid, 2, track="manual")
         self.assertIn("RELATORIO GO", prompt)
         self.assertIn("Saúde", prompt)
         self.assertIn("Instruções do Agente 2", prompt)
         self.assertNotIn("Instruções do Agente 3", prompt)
 
-        # pending agent output must not leak into later prompts
-        server.save_agent_output(pid, 2, "COPY DRAFT", "pending")
-        self.assertNotIn("COPY DRAFT", server.build_prompt(pid, 3))
+        server.save_track_output(pid, "manual", 2, "COPY DRAFT", "pending")
+        self.assertNotIn("COPY DRAFT", server.build_prompt(pid, 3, track="manual"))
 
-        listed = server.list_projects()
-        mine = [x for x in listed if x["id"] == pid][0]
+        mine = [x for x in server.list_projects() if x["id"] == pid][0]
         self.assertEqual(mine["approved"], 1)
+        self.assertEqual(server.project_summary(server.get_project(pid))["statuses"][0], "approved")
 
         self.assertTrue(server.delete_project(pid))
         self.assertIsNone(server.get_project(pid))
+
+    def test_enabled_agents_can_be_changed(self):
+        p = server.create_project({"name": "Ligar Agentes"})
+        updated = server.update_project(p["id"], {"enabled_agents": [1, 3, 4]})
+        self.assertEqual(updated["enabled_agents"], [1, 3, 4])
+        self.assertEqual(server.get_project(p["id"])["agg"]["2"], "off")
+        with self.assertRaises(ValueError):
+            server.update_project(p["id"], {"enabled_agents": [7]})
+        with self.assertRaises(ValueError):
+            server.update_project(p["id"], {"enabled_agents": []})
 
     def test_rejects_bad_input(self):
         with self.assertRaises(ValueError):
@@ -94,9 +112,11 @@ class ProjectTests(unittest.TestCase):
             server.get_project("../etc")
         p = server.create_project({"name": "X"})
         with self.assertRaises(ValueError):
-            server.save_agent_output(p["id"], 1, "x", "hacked")
+            server.save_track_output(p["id"], "manual", 1, "x", "hacked")
         with self.assertRaises(ValueError):
-            server.save_agent_output(p["id"], 9, "x", "done")
+            server.save_track_output(p["id"], "manual", 9, "x", "done")
+        with self.assertRaises(KeyError):
+            server.save_track_output(p["id"], "nao-existe", 1, "x", "done")
 
 
 class HttpTests(unittest.TestCase):
@@ -130,6 +150,22 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.req("GET", "/api/agents/missing")[0], 404)
         self.assertEqual(self.req("GET", "/static/../server.py")[0], 404)
 
+    def test_track_output_and_prompt_routes(self):
+        status, body = self.req("POST", "/api/projects", {"name": "Trilha HTTP", "niche": "Saúde"})
+        self.assertEqual(status, 201)
+        pid = json.loads(body)["project"]["id"]
+        status, body = self.req("PUT", f"/api/projects/{pid}/tracks/manual/agents/1",
+                                {"content": "SAIDA HTTP", "status": "approved"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["tracks"]["manual"]["agents"]["1"]["output"], "SAIDA HTTP")
+        status, body = self.req("GET", f"/api/projects/{pid}/prompt/2?track=manual")
+        self.assertEqual(status, 200)
+        self.assertIn("SAIDA HTTP", json.loads(body)["prompt"])
+        self.assertEqual(self.req("GET", f"/api/projects/{pid}/prompt/2?track=../x")[0], 400)
+        self.assertEqual(self.req("PUT", f"/api/projects/{pid}/tracks/nao-existe/agents/1",
+                                  {"content": "x", "status": "done"})[0], 404)
+        self.req("DELETE", f"/api/projects/{pid}")
+
     def test_create_and_delete_project_over_http(self):
         status, body = self.req("POST", "/api/projects", {"name": "HTTP Teste"})
         self.assertEqual(status, 201)
@@ -143,16 +179,21 @@ class HttpTests(unittest.TestCase):
 
 
 class FakeLLM:
-    """Stands in for the real provider; records calls and can fail on one agent."""
-    def __init__(self, fail_on=None):
-        self.calls, self.fail_on = [], fail_on
+    """Stands in for the real provider. Records (provider, agent) and can fail specific pairs."""
+    def __init__(self, fail=()):
+        import threading
+        self.calls = []
+        self.fail = set(fail)
+        self.lock = threading.Lock()
 
-    def __call__(self, cfg, system, user, timeout=600):
+    def __call__(self, configs, system, user, timeout=600):
+        cfg = configs[0]
         n = [i for i in range(1, 7) if f"## Instruções do Agente {i}" in system][0]
-        self.calls.append((n, system, user))
-        if n == self.fail_on:
+        with self.lock:
+            self.calls.append((cfg["name"], n, system, user))
+        if (cfg["name"], n) in self.fail:
             raise server.llm.LLMError("HTTP 401 do provedor")
-        return f"SAIDA-AGENTE-{n}"
+        return f"SAIDA-{cfg['name']}-{n}"
 
 
 def wait_idle(pid, timeout=10):
@@ -166,51 +207,76 @@ def wait_idle(pid, timeout=10):
     raise AssertionError("pipeline did not finish")
 
 
+TWO_PROVIDERS = [{"name": "alpha", "model": "m1", "kind": "openai"},
+                 {"name": "beta", "model": "m2", "kind": "openai"}]
+
+
 class AutoRunTests(unittest.TestCase):
     def setUp(self):
         self._orig = (server.LLM_CONFIG, server.llm.complete)
-        server.LLM_CONFIG = [{"name": "fake", "model": "m"}]
+        server.LLM_CONFIG = [dict(c) for c in TWO_PROVIDERS]
 
     def tearDown(self):
         server.LLM_CONFIG, server.llm.complete = self._orig
 
-    def test_full_pipeline_runs_all_agents_in_order(self):
+    def test_each_provider_runs_enabled_agents_on_its_own_track(self):
         fake = FakeLLM()
         server.llm.complete = fake
         p = server.create_project({"name": "Auto", "niche": "Saúde"})
-        self.assertEqual(server.start_pipeline(p["id"], 1)[0], True)
+        self.assertEqual(sorted(p["tracks"]), ["alpha", "beta"])
+        started, reason = server.start_pipeline(p["id"], 1)
+        self.assertTrue(started)
+        self.assertIn("alpha", reason)
         wait_idle(p["id"])
         project = server.get_project(p["id"])
-        self.assertEqual([fake.calls[i][0] for i in range(6)], [1, 2, 3, 4, 5, 6])
-        for n in range(1, 7):
-            self.assertEqual(project["agents"][str(n)]["status"], "done")
-            self.assertEqual(project["agents"][str(n)]["output"], f"SAIDA-AGENTE-{n}")
-        # later agents receive earlier outputs and the auto-mode instruction
-        _, sys6, user6 = fake.calls[5]
-        self.assertIn("SAIDA-AGENTE-1", user6)
-        self.assertIn("Saúde", user6)
-        self.assertIn("MODO AUTOMÁTICO", user6)
-        self.assertNotIn("MODO AUTOMÁTICO", server.build_prompt(p["id"], 2))
+        for slug in ("alpha", "beta"):
+            agents = project["tracks"][slug]["agents"]
+            for n in (1, 2, 5, 6):
+                self.assertEqual(agents[str(n)]["status"], "done")
+                self.assertEqual(agents[str(n)]["output"], f"SAIDA-{slug}-{n}")
+            for n in (3, 4):  # off by default: never executed
+                self.assertEqual(agents[str(n)]["status"], "pending")
+        executed = {(name, n) for name, n, _, _ in fake.calls}
+        self.assertEqual(executed, {(s, n) for s in ("alpha", "beta") for n in (1, 2, 5, 6)})
 
-    def test_failure_stops_pipeline_and_reports_error(self):
-        server.llm.complete = FakeLLM(fail_on=3)
+    def test_context_is_isolated_per_provider(self):
+        fake = FakeLLM()
+        server.llm.complete = fake
+        p = server.create_project({"name": "Isolado"})
+        server.start_pipeline(p["id"], 1)
+        wait_idle(p["id"])
+        alpha_5 = [c for c in fake.calls if c[0] == "alpha" and c[1] == 5][0][3]
+        self.assertIn("SAIDA-alpha-1", alpha_5)
+        self.assertNotIn("SAIDA-beta-1", alpha_5)
+        self.assertIn("NÃO fazem parte do fluxo", alpha_5)
+        self.assertIn("3 (Roteirista", alpha_5)
+
+    def test_one_provider_failing_does_not_stop_the_other(self):
+        server.llm.complete = FakeLLM(fail={("beta", 2)})
         p = server.create_project({"name": "Falha"})
         server.start_pipeline(p["id"], 1)
         wait_idle(p["id"])
-        agents = server.get_project(p["id"])["agents"]
-        self.assertEqual(agents["2"]["status"], "done")
-        self.assertEqual(agents["3"]["status"], "error")
-        self.assertIn("401", agents["3"]["error"])
-        self.assertEqual(agents["4"]["status"], "pending")
+        project = server.get_project(p["id"])
+        beta = project["tracks"]["beta"]["agents"]
+        self.assertEqual(beta["1"]["status"], "done")
+        self.assertEqual(beta["2"]["status"], "error")
+        self.assertIn("401", beta["2"]["error"])
+        self.assertEqual(beta["5"]["status"], "pending")
+        self.assertEqual(project["agg"]["2"], "error")
+        alpha = project["tracks"]["alpha"]["agents"]
+        self.assertTrue(all(alpha[str(n)]["status"] == "done" for n in (1, 2, 5, 6)))
 
-    def test_rerun_from_agent_uses_saved_outputs(self):
-        server.llm.complete = FakeLLM()
+    def test_rerun_from_agent_keeps_saved_outputs_of_that_track(self):
+        fake = FakeLLM()
+        server.llm.complete = fake
         p = server.create_project({"name": "Rerun"})
-        server.save_agent_output(p["id"], 1, "BASE-APROVADA", "approved")
+        server.save_track_output(p["id"], "alpha", 1, "BASE-APROVADA", "approved")
         server.start_pipeline(p["id"], 2)
         wait_idle(p["id"])
-        self.assertEqual(server.get_project(p["id"])["agents"]["1"]["output"], "BASE-APROVADA")
-        self.assertEqual(server.get_project(p["id"])["agents"]["6"]["status"], "done")
+        project = server.get_project(p["id"])
+        self.assertEqual(project["tracks"]["alpha"]["agents"]["1"]["output"], "BASE-APROVADA")
+        self.assertEqual(project["tracks"]["alpha"]["agents"]["6"]["status"], "done")
+        self.assertNotIn(1, [n for _, n, _, _ in fake.calls])
 
     def test_without_provider_nothing_runs(self):
         server.LLM_CONFIG = None
@@ -218,23 +284,24 @@ class AutoRunTests(unittest.TestCase):
         started, reason = server.start_pipeline(p["id"], 1)
         self.assertFalse(started)
         self.assertIn("Chaves de API", reason)
-        self.assertEqual(server.get_project(p["id"])["agents"]["1"]["status"], "pending")
+        self.assertEqual(server.get_project(p["id"])["tracks"]["manual"]["agents"]["1"]["status"], "pending")
 
     def test_reset_stale_running_on_startup(self):
         p = server.create_project({"name": "Stale"})
-        server._set_agent_state(p["id"], "1", status="running")
+        server._set_track_state(p["id"], "alpha", "1", status="running")
         server.reset_stale_runs()
-        self.assertEqual(server.get_project(p["id"])["agents"]["1"]["status"], "pending")
+        self.assertEqual(server.get_project(p["id"])["tracks"]["alpha"]["agents"]["1"]["status"], "pending")
 
 
 class StorageTests(unittest.TestCase):
     def test_projects_are_stored_in_json(self):
         p = server.create_project({"name": "Json Store"})
+        slug = next(iter(p["tracks"]))
         data = json.loads((TMP / "data" / "projects.json").read_text(encoding="utf-8"))
         self.assertIn(p["id"], data["projects"])
-        server.save_agent_output(p["id"], 1, "CONTEUDO", "done")
+        server.save_track_output(p["id"], slug, 1, "CONTEUDO", "done")
         data = json.loads((TMP / "data" / "projects.json").read_text(encoding="utf-8"))
-        self.assertEqual(data["projects"][p["id"]]["agents"]["1"]["output"], "CONTEUDO")
+        self.assertEqual(data["projects"][p["id"]]["tracks"][slug]["agents"]["1"]["output"], "CONTEUDO")
         self.assertTrue(server.delete_project(p["id"]))
         data = json.loads((TMP / "data" / "projects.json").read_text(encoding="utf-8"))
         self.assertNotIn(p["id"], data["projects"])
@@ -247,7 +314,7 @@ class StorageTests(unittest.TestCase):
             JsonFile(path, {}).read()
         self.assertEqual(path.read_text(encoding="utf-8"), "{não é json")
 
-    def test_migrates_legacy_project_folders(self):
+    def test_migrates_legacy_project_folders_and_v1_schema(self):
         legacy = TMP / "legacy_data" / "projects" / "velho-abc123"
         legacy.mkdir(parents=True)
         (legacy / "project.json").write_text(json.dumps({
@@ -258,14 +325,16 @@ class StorageTests(unittest.TestCase):
         (legacy / "agent-1.md").write_text("SAIDA ANTIGA", encoding="utf-8")
         from store import JsonFile
         orig = server.PROJECTS_DB
-        server.PROJECTS_DB = JsonFile(TMP / "legacy_data" / "projects.json", {"version": 1, "projects": {}})
+        server.PROJECTS_DB = JsonFile(TMP / "legacy_data" / "projects.json", {"version": 2, "projects": {}})
         orig_dir = server.DATA_DIR
         server.DATA_DIR = TMP / "legacy_data"
         try:
             self.assertEqual(server.migrate_legacy_projects(), 1)
             project = server.get_project("velho-abc123")
-            self.assertEqual(project["agents"]["1"]["output"], "SAIDA ANTIGA")
-            self.assertEqual(project["agents"]["2"]["output"], "")
+            self.assertIn("manual", project["tracks"])
+            self.assertEqual(project["tracks"]["manual"]["agents"]["1"]["output"], "SAIDA ANTIGA")
+            self.assertEqual(project["tracks"]["manual"]["agents"]["2"]["output"], "")
+            self.assertEqual(project["enabled_agents"], [1, 2, 5, 6])
             self.assertFalse((TMP / "legacy_data" / "projects").exists())
         finally:
             server.PROJECTS_DB = orig
