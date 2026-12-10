@@ -46,7 +46,14 @@ class LLMError(RuntimeError):
 # the window resets soon; longer waits (e.g. daily quota) fail over to the next one.
 MAX_RETRIES = 4
 MAX_WAIT_SECONDS = 120
+# Transient server errors (overloaded / gateway): a short backoff, then failover.
+TRANSIENT_WAITS = (5, 15)
+TRANSIENT_MARKERS = ("HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504")
 _sleep = time.sleep
+
+
+def is_transient(message):
+    return any(m in (message or "") for m in TRANSIENT_MARKERS)
 
 _RETRY_RE = re.compile(r"try again in (?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?", re.I)
 
@@ -261,14 +268,20 @@ def complete(configs, system, user, timeout=600):
     failures = []
     for cfg in configs:
         attempt = 0
+        transient = 0
         while True:
             try:
                 return _call(cfg, system, user, timeout)
             except LLMError as exc:
-                wait = retry_after_seconds(str(exc)) if "HTTP 429" in str(exc) else None
+                msg = str(exc)
+                wait = retry_after_seconds(msg) if "HTTP 429" in msg else None
                 if wait is not None and attempt < MAX_RETRIES and wait <= MAX_WAIT_SECONDS:
                     attempt += 1
                     _sleep(wait + 1)
+                    continue
+                if is_transient(msg) and transient < len(TRANSIENT_WAITS):
+                    _sleep(TRANSIENT_WAITS[transient])
+                    transient += 1
                     continue
                 failures.append(f"{cfg['name']}: {exc}")
                 break

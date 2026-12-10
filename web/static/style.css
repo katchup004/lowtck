@@ -141,8 +141,25 @@ label { display: flex; flex-direction: column; gap: 6px; color: var(--muted); fo
 .dot.done { background: var(--info); }
 .dot.approved { background: var(--ok); }
 .dot.error { background: var(--danger); }
+.dot.off { background: transparent; border: 1px dashed var(--border-2); }
+.step.off .step-dot { opacity: .45; border-style: dashed; }
+.step.off .step-label { text-decoration: line-through; opacity: .6; }
+.agent-card.status-off { opacity: .6; border-left-style: dashed; }
+.agent-card.status-off .badge { opacity: .6; }
+.tracks-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; padding-top: 14px; }
+.track-col { background: var(--bg-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.track-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.track-head strong { display: block; font-size: 14px; text-transform: capitalize; }
+.track-col textarea { min-height: 260px; font-size: 13px; }
+.track-col .row { display: flex; justify-content: space-between; gap: 8px; align-items: center; flex-wrap: wrap; }
+.track-col select { width: auto; padding: 7px 9px; font-size: 13px; }
+.agent-body .row { margin-top: 10px; }
+.track-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 
 /* ---------- forms ---------- */
+.agent-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
+.pick { flex-direction: row; align-items: center; gap: 10px; background: var(--bg-2); border: 1px solid var(--border-2); border-radius: 10px; padding: 10px 12px; color: var(--text); font-size: 14px; cursor: pointer; }
+.pick input { width: 16px; height: 16px; accent-color: var(--accent); }
 .form-card { padding: 24px; max-width: 880px; }
 fieldset { border: 0; padding: 0; margin: 0 0 22px; }
 legend { font-weight: 700; margin-bottom: 12px; color: var(--accent); font-size: 13px; text-transform: uppercase; letter-spacing: .06em; }
@@ -233,6 +250,7 @@ legend { font-weight: 700; margin-bottom: 12px; color: var(--accent); font-size:
 .provider .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .test-result { font-size: 13px; border-radius: 10px; padding: 9px 11px; }
 .test-result.ok { background: #0f2620; color: #86efac; border: 1px solid #1d4d3c; }
+.test-result.warn { background: #2a2010; color: #ffd98a; border: 1px solid #5a4212; white-space: pre-wrap; }
 .test-result.fail { background: #2a1414; color: #fca5a5; border: 1px solid #5a2424; white-space: pre-wrap; word-break: break-word; }
 
 /* ---------- modal & toast ---------- */

@@ -26,7 +26,7 @@ import time
 import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import llm
 from store import JsonFile
@@ -162,11 +162,17 @@ def backup_skill(text):
 
 # ---------------------------------------------------------------------------
 # Storage: projects and settings live in JSON files under data/
+#
+# A project has one "track" per provider. Each track runs the same agents in
+# order with its own provider, so the outputs can be compared side by side.
 # ---------------------------------------------------------------------------
 
-PROJECTS_DB = JsonFile(DATA_DIR / "projects.json", {"version": 1, "projects": {}})
+PROJECTS_DB = JsonFile(DATA_DIR / "projects.json", {"version": 2, "projects": {}})
 SETTINGS = JsonFile(DATA_DIR / "settings.json", {"keys": {}, "models": {}}, private=True)
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
+DEFAULT_ENABLED = [1, 2, 5, 6]  # Roteirista (3) and Construtor de página (4) are off by default
+MANUAL_TRACK = "manual"
+_TRACK_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,60}$")
 
 
 def _check_id(project_id):
@@ -175,8 +181,63 @@ def _check_id(project_id):
     return project_id
 
 
+def _check_track(slug):
+    if not _TRACK_RE.match(slug or ""):
+        raise ValueError("invalid track")
+    return slug
+
+
+def _new_track(slug, model=""):
+    return {
+        "provider": slug,
+        "model": model,
+        "agents": {str(n): {"status": "pending", "output": "", "error": None, "updated": None}
+                   for n in _agent_numbers()},
+    }
+
+
+def _configured_tracks():
+    """Providers with a usable key right now, or the manual track when none is set."""
+    if LLM_CONFIG:
+        return [(c["name"], c["model"]) for c in LLM_CONFIG]
+    return [(MANUAL_TRACK, "")]
+
+
+def _normalize_enabled(values):
+    if values is None:
+        return list(DEFAULT_ENABLED)
+    try:
+        nums = sorted({int(v) for v in values})
+    except (TypeError, ValueError):
+        raise ValueError("enabled_agents must be a list of agent numbers")
+    if not nums or any(n < 1 or n > 6 for n in nums):
+        raise ValueError("enabled_agents must contain numbers from 1 to 6")
+    return nums
+
+
+def _migrate_project(project):
+    """Bring a project saved by an older version to the current schema (in place)."""
+    if "tracks" not in project:
+        agents = project.pop("agents", {})
+        project["tracks"] = {MANUAL_TRACK: {"provider": MANUAL_TRACK, "model": "", "agents": agents}}
+    project.setdefault("enabled_agents", list(DEFAULT_ENABLED))
+    for track in project["tracks"].values():
+        for n in _agent_numbers():
+            track["agents"].setdefault(str(n), {"status": "pending", "output": "", "error": None, "updated": None})
+    return project
+
+
+def migrate_project_schema():
+    """Upgrade every stored project once (v1 single-track -> v2 tracks)."""
+    def mutate(db):
+        for project in db["projects"].values():
+            _migrate_project(project)
+        db["version"] = 2
+    PROJECTS_DB.update(mutate)
+
+
 def migrate_legacy_projects():
-    """Import projects saved by the first version (data/projects/<id>/project.json)."""
+    """Import projects saved by the very first version (data/projects/<id>/project.json)."""
     legacy = DATA_DIR / "projects"
     if not legacy.is_dir():
         return 0
@@ -193,7 +254,7 @@ def migrate_legacy_projects():
                 out = folder / f"agent-{n}.md"
                 state["output"] = out.read_text(encoding="utf-8") if out.exists() else ""
                 state.setdefault("error", None)
-            db["projects"].setdefault(project["id"], project)
+            db["projects"].setdefault(project["id"], _migrate_project(project))
             imported += 1
 
     PROJECTS_DB.update(mutate)
@@ -216,24 +277,51 @@ def create_project(data):
         "id": f"{slugify(name)[:40]}-{secrets.token_hex(3)}",
         "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "inputs": inputs,
-        "agents": {str(n): {"status": "pending", "output": "", "error": None, "updated": None}
-                   for n in _agent_numbers()},
+        "enabled_agents": _normalize_enabled(data.get("enabled_agents")),
+        "tracks": {},
     }
+    for slug, model in _configured_tracks():
+        project["tracks"][slug] = _new_track(slug, model)
     PROJECTS_DB.update(lambda db: db["projects"].__setitem__(project["id"], project))
     return project
 
 
+def _agg_status(project, n):
+    """One status for agent n across all tracks (used by the stepper and dots)."""
+    if str(n) not in [str(x) for x in project["enabled_agents"]]:
+        return "off"
+    states = [t["agents"][str(n)]["status"] for t in project["tracks"].values()]
+    if not states:
+        return "pending"
+    if "running" in states:
+        return "running"
+    if "error" in states:
+        return "error"
+    if all(s == "approved" for s in states):
+        return "approved"
+    if all(s in ("done", "approved") for s in states):
+        return "done"
+    return "pending"
+
+
 def project_summary(project):
-    agents = project["agents"]
+    enabled = [str(n) for n in project["enabled_agents"]]
+    total = len(enabled) * len(project["tracks"])
+    done = sum(1 for t in project["tracks"].values() for n in enabled
+               if t["agents"][n]["status"] in ("done", "approved"))
+    approved = sum(1 for t in project["tracks"].values() for n in enabled
+                   if t["agents"][n]["status"] == "approved")
     return {
         "id": project["id"],
         "name": project["inputs"]["name"],
         "niche": project["inputs"].get("niche", ""),
         "created": project["created"],
-        "approved": sum(1 for a in agents.values() if a["status"] == "approved"),
-        "done": sum(1 for a in agents.values() if a["status"] in ("done", "approved")),
-        "total": len(agents),
-        "statuses": [agents[k]["status"] for k in sorted(agents, key=int)],
+        "tracks": list(project["tracks"].keys()),
+        "enabled_agents": project["enabled_agents"],
+        "approved": approved,
+        "done": done,
+        "total": total,
+        "statuses": [_agg_status(project, n) for n in range(1, 7)],
     }
 
 
@@ -245,7 +333,11 @@ def list_projects():
 def get_project(project_id):
     _check_id(project_id)
     project = PROJECTS_DB.read()["projects"].get(project_id)
-    return copy.deepcopy(project) if project else None
+    if project is None:
+        return None
+    project = copy.deepcopy(project)
+    project["agg"] = {str(n): _agg_status(project, n) for n in range(1, 7)}
+    return project
 
 
 def update_project(project_id, data):
@@ -258,6 +350,8 @@ def update_project(project_id, data):
         for field in PROJECT_FIELDS:
             if field in data:
                 project["inputs"][field] = str(data[field]).strip()
+        if "enabled_agents" in data:
+            project["enabled_agents"] = _normalize_enabled(data["enabled_agents"])
         if not project["inputs"].get("name"):
             raise ValueError("name is required")
         return True
@@ -276,25 +370,29 @@ def delete_project(project_id):
     return PROJECTS_DB.update(mutate)
 
 
-def save_agent_output(project_id, number, content, status):
+def save_track_output(project_id, slug, number, content, status):
     _check_id(project_id)
+    _check_track(slug)
     if status not in STATUSES:
         raise ValueError("invalid status")
     key = str(int(number))
+    if not 1 <= int(number) <= 6:
+        raise ValueError("unknown agent")
 
     def mutate(db):
         project = db["projects"].get(project_id)
         if project is None:
-            return False
-        if key not in project["agents"]:
-            raise ValueError("unknown agent")
-        project["agents"][key].update(
+            return None
+        track = project["tracks"].get(slug)
+        if track is None:
+            raise KeyError("track not found")
+        track["agents"][key].update(
             output=content, status=status, error=None,
             updated=time.strftime("%Y-%m-%dT%H:%M:%S"),
         )
         return True
 
-    if not PROJECTS_DB.update(mutate):
+    if PROJECTS_DB.update(mutate) is None:
         return None
     return get_project(project_id)
 
@@ -306,12 +404,17 @@ AUTO_INSTRUCTION = (
     "que não consegue verificar, use estimativas claramente marcadas como \"[a validar]\"."
 )
 
+AGENT_NAMES = {
+    1: "Analista de Mercado", 2: "Copywriter de Produto", 3: "Roteirista & Copy de Vendas",
+    4: "Construtor de Página", 5: "Diretor de Criativos", 6: "Estrategista de Tráfego",
+}
 
-def build_parts(project, number, auto=False):
-    """Return (system, user) messages for agent ``number`` of a project dict."""
+
+def build_parts(project, number, track=MANUAL_TRACK, auto=False):
+    """Return (system, user) messages for agent ``number`` on one track of a project."""
     key = str(int(number))
-    if key not in project["agents"]:
-        raise ValueError("unknown agent")
+    if track not in project["tracks"]:
+        raise ValueError("track not found")
     _, sections = parse_skill(read_skill())
     by_id = {describe_section(s)["id"]: s for s in sections}
     agent = by_id.get(f"agent-{key}")
@@ -337,61 +440,93 @@ def build_parts(project, number, auto=False):
         if inputs.get(field):
             user.append(f"- **{labels[field]}:** {inputs[field]}")
     user.append("")
-    for n in sorted(project["agents"], key=int):
-        if int(n) >= int(key):
-            break
-        prev = project["agents"][n]
+    enabled = [int(x) for x in project["enabled_agents"]]
+    agents = project["tracks"][track]["agents"]
+    for n in range(1, int(key)):
+        if n not in enabled:
+            continue
+        prev = agents[str(n)]
         if prev["status"] in ("done", "approved") and prev.get("output"):
-            user += [f"## Saída aprovada do Agente {n}", prev["output"].strip(), ""]
+            user += [f"## Saída do Agente {n} ({AGENT_NAMES[n]})", prev["output"].strip(), ""]
     if auto:
+        off = [f"{n} ({AGENT_NAMES[n]})" for n in range(1, 7) if n not in enabled]
+        if off:
+            user += ["---", "Nesta execução os seguintes agentes NÃO fazem parte do fluxo, por decisão do usuário: "
+                     + ", ".join(off) + ". Não produza esses entregáveis nem os substitua."]
         user += ["---", AUTO_INSTRUCTION]
     return "\n".join(system), "\n".join(user)
 
 
-def build_prompt(project_id, number):
+def build_prompt(project_id, number, track=MANUAL_TRACK):
     """Single text prompt for manual copy/paste (used by the UI)."""
     project = get_project(project_id)
     if project is None:
         return None
-    system, user = build_parts(project, number)
+    system, user = build_parts(project, number, track=track)
     return system + "\n\n" + user
 
 
-def _set_agent_state(project_id, key, **fields):
+def _set_track_state(project_id, slug, key, **fields):
     def mutate(db):
         project = db["projects"].get(project_id)
-        if project is not None:
-            project["agents"][key].update(fields)
+        if project is not None and slug in project["tracks"]:
+            project["tracks"][slug]["agents"][key].update(fields)
 
     PROJECTS_DB.update(mutate)
 
 
-def _run_pipeline(project_id, start):
+def _run_track(project_id, slug, cfg, numbers):
+    """Run one provider's track: the agents in ``numbers``, in order, on that provider only."""
+    for n in numbers:
+        key = str(n)
+        project = get_project(project_id)
+        if project is None:
+            return
+        _set_track_state(project_id, slug, key, status="running", error=None)
+        try:
+            system, user = build_parts(project, n, track=slug, auto=True)
+            text = llm.complete([cfg], system, user)
+        except (llm.LLMError, ValueError) as exc:
+            _set_track_state(project_id, slug, key, status="error", error=str(exc))
+            return  # this track stops; the other providers keep going
+        _set_track_state(
+            project_id, slug, key, status="done", error=None, output=text,
+            updated=time.strftime("%Y-%m-%dT%H:%M:%S"),
+        )
+
+
+def _run_pipeline(project_id, start, configs):
     try:
-        cfg = LLM_CONFIG
-        for n in range(start, 7):
-            key = str(n)
-            project = get_project(project_id)  # includes saved outputs
-            if project is None:
+        project = get_project(project_id)
+        if project is None:
+            return
+        numbers = [n for n in project["enabled_agents"] if n >= start]
+        # ensure a track exists for every configured provider (keys can be added later)
+        def ensure(db):
+            proj = db["projects"].get(project_id)
+            if proj is None:
                 return
-            _set_agent_state(project_id, key, status="running", error=None)
-            try:
-                system, user = build_parts(project, n, auto=True)
-                text = llm.complete(cfg, system, user)
-            except (llm.LLMError, ValueError) as exc:
-                _set_agent_state(project_id, key, status="error", error=str(exc))
-                return
-            _set_agent_state(
-                project_id, key, status="done", error=None, output=text,
-                updated=time.strftime("%Y-%m-%dT%H:%M:%S"),
-            )
+            for cfg in configs:
+                if cfg["name"] not in proj["tracks"]:
+                    proj["tracks"][cfg["name"]] = _new_track(cfg["name"], cfg["model"])
+                else:
+                    proj["tracks"][cfg["name"]]["model"] = cfg["model"]
+        PROJECTS_DB.update(ensure)
+        threads = [
+            threading.Thread(target=_run_track, args=(project_id, cfg["name"], cfg, numbers), daemon=True)
+            for cfg in configs
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
     finally:
         with _active_lock:
             _active_runs.discard(project_id)
 
 
 def start_pipeline(project_id, start=1):
-    """Run agents ``start``..6 in the background. Returns (started, reason)."""
+    """Run every enabled agent from ``start`` on every configured provider, in parallel."""
     if LLM_CONFIG is None:
         return False, "provedor de IA não configurado — adicione uma chave na aba Chaves de API"
     if get_project(project_id) is None:
@@ -403,17 +538,19 @@ def start_pipeline(project_id, start=1):
         if project_id in _active_runs:
             return False, "o projeto já está em execução"
         _active_runs.add(project_id)
-    threading.Thread(target=_run_pipeline, args=(project_id, start), daemon=True).start()
-    return True, "execução iniciada"
+    threading.Thread(target=_run_pipeline, args=(project_id, start, list(LLM_CONFIG)), daemon=True).start()
+    names = ", ".join(c["name"] for c in LLM_CONFIG)
+    return True, f"execução iniciada em paralelo: {names}"
 
 
 def reset_stale_runs():
     """After a restart nothing is really running: clear 'running' markers."""
     def mutate(db):
         for project in db["projects"].values():
-            for state in project["agents"].values():
-                if state["status"] == "running":
-                    state["status"] = "pending"
+            for track in project["tracks"].values():
+                for state in track["agents"].values():
+                    if state["status"] == "running":
+                        state["status"] = "pending"
 
     PROJECTS_DB.update(mutate)
 
@@ -514,7 +651,14 @@ def test_provider(slug):
     try:
         reply = llm._call({**cfg, "max_tokens": 16}, "Responda apenas com a palavra OK.", "Diga OK.", 60)
     except llm.LLMError as exc:
-        return {"ok": False, "error": str(exc), "model": cfg["model"]}
+        message = str(exc)
+        if llm.is_transient(message):
+            # The request reached the provider, so the key was accepted: it is busy, not invalid.
+            return {"ok": False, "key_accepted": True, "model": cfg["model"],
+                    "error": "Chave aceita, mas o provedor está sobrecarregado agora (erro temporário do servidor). "
+                             "Aguarde alguns minutos e teste de novo. O sistema também tenta outros provedores automaticamente.",
+                    "detail": message[:300]}
+        return {"ok": False, "error": message, "model": cfg["model"]}
     return {"ok": True, "reply": reply.strip()[:120], "model": cfg["model"]}
 
 
@@ -607,7 +751,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, project) if project else self._error(404, "project not found")
             m = re.fullmatch(r"/api/projects/([a-z0-9-]+)/prompt/(\d+)", path)
             if m:
-                prompt = build_prompt(m.group(1), m.group(2))
+                query = parse_qs(urlparse(self.path).query)
+                track = (query.get("track") or [MANUAL_TRACK])[0]
+                _check_track(track)
+                prompt = build_prompt(m.group(1), m.group(2), track=track)
                 if prompt is None:
                     return self._error(404, "project not found")
                 return self._json(200, {"prompt": prompt})
@@ -662,11 +809,11 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 project = update_project(m.group(1), self._body())
                 return self._json(200, project) if project else self._error(404, "project not found")
-            m = re.fullmatch(r"/api/projects/([a-z0-9-]+)/agents/(\d+)", path)
+            m = re.fullmatch(r"/api/projects/([a-z0-9-]+)/tracks/([a-z0-9_-]+)/agents/(\d+)", path)
             if m:
                 body = self._body()
-                project = save_agent_output(
-                    m.group(1), m.group(2), str(body.get("content", "")),
+                project = save_track_output(
+                    m.group(1), m.group(2), m.group(3), str(body.get("content", "")),
                     str(body.get("status", "done")),
                 )
                 return self._json(200, project) if project else self._error(404, "project not found")
@@ -700,6 +847,7 @@ def main():
     if loaded:
         print(f"Variáveis carregadas de .env: {', '.join(loaded)}")
     migrated = migrate_legacy_projects()
+    migrate_project_schema()
     if migrated:
         print(f"{migrated} projeto(s) importado(s) para data/projects.json")
     refresh_llm_config()

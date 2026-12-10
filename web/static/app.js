@@ -138,9 +138,9 @@ async function loadProjects() {
         </div>
         <div>
           <div class="progress"><span style="width:${pct}%"></span></div>
-          <div class="meta" style="margin-top:6px">${p.approved}/${p.total} aprovados · ${p.done}/${p.total} concluídos</div>
+          <div class="meta" style="margin-top:6px">${p.tracks.length} provedor(es) · ${p.approved}/${p.total} aprovados</div>
         </div>
-        <div class="dots">${p.statuses.map((s) => `<span class="dot ${esc(s)}" title="${esc(STATUS_LABEL[s])}"></span>`).join("")}</div>
+        <div class="dots">${p.statuses.map((s, i) => `<span class="dot ${esc(s)}" title="Agente ${i + 1}: ${esc(s === "off" ? "desativado" : STATUS_LABEL[s])}"></span>`).join("")}</div>
       </article>`;
   }).join("");
   $$(".project-card", grid).forEach((card) => {
@@ -163,6 +163,8 @@ function openProjectForm(project) {
   if (project) {
     Object.entries(project.inputs).forEach(([k, v]) => { if (form.elements[k]) form.elements[k].value = v; });
   }
+  const enabled = project ? project.enabled_agents.map(Number) : [1, 2, 5, 6];
+  $$("input[name=enabled]", form).forEach((cb) => { cb.checked = enabled.includes(Number(cb.value)); });
 }
 
 async function openEditForm(id) {
@@ -179,6 +181,11 @@ $("#project-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.currentTarget;
   const data = Object.fromEntries(new FormData(form).entries());
+  data.enabled_agents = $$("input[name=enabled]:checked", form).map((i) => Number(i.value));
+  if (!data.enabled_agents.length) {
+    toast("Marque pelo menos um agente", true);
+    return;
+  }
   const btn = $("#form-submit");
   btn.disabled = true;
   try {
@@ -211,12 +218,16 @@ async function loadProjectDetail(id) {
     state.project = project;
     renderProject();
     await refreshAiStatus();
+    renderProject();
     schedulePoll();
   } catch (err) {
     toast(err.message, true);
     location.hash = "#/projects";
   }
 }
+
+const trackList = (p) => Object.keys(p.tracks).map((slug) => ({ slug, ...p.tracks[slug] }));
+const enabledList = (p) => p.enabled_agents.map(Number).sort((a, b) => a - b);
 
 function renderProject() {
   const p = state.project;
@@ -226,37 +237,43 @@ function renderProject() {
   const chips = [inputs.niche, inputs.product, inputs.price, inputs.language, inputs.platform].filter(Boolean);
   $("#project-chips").innerHTML = chips.map((c) => `<span class="chip">${esc(c)}</span>`).join("");
 
-  const agents = Object.keys(p.agents).sort((a, b) => a - b).map((n) => ({ n, ...p.agents[n] }));
-  const count = (st) => agents.filter((a) => a.status === st).length;
+  const tracks = trackList(p);
+  const enabled = enabledList(p);
+  const cells = tracks.flatMap((t) => enabled.map((n) => t.agents[String(n)]));
+  const count = (st) => cells.filter((c) => c.status === st).length;
   const anyRunning = count("running") > 0;
-  const doneCount = agents.filter((a) => a.status === "done" || a.status === "approved").length;
+  const concluded = count("done") + count("approved");
 
-  // stepper
-  const stepper = $("#stepper");
-  stepper.innerHTML = agents.map((a, i) => `
-    <div class="step ${esc(a.status)}">
-      <div class="step-dot">${a.status === "approved" ? "✓" : a.status === "running" ? `<span class="spinner"></span>` : a.n}</div>
-      <div class="step-label">${esc(STEPS[i] || `Agente ${a.n}`)}</div>
-    </div>`).join("");
-  const reached = agents.filter((a) => a.status === "done" || a.status === "approved").length;
-  stepper.style.setProperty("--progress", Math.max(0, Math.min(1, reached / (agents.length - 1 || 1))));
+  // stepper: one status per agent, aggregated across providers
+  $("#stepper").innerHTML = [1, 2, 3, 4, 5, 6].map((n) => {
+    const st = p.agg[String(n)];
+    const inner = st === "approved" ? "✓" : st === "running" ? `<span class="spinner"></span>` : n;
+    return `<div class="step ${esc(st)}"><div class="step-dot">${inner}</div>
+      <div class="step-label">${esc(STEPS[n - 1])}</div></div>`;
+  }).join("");
+  const reached = [1, 2, 3, 4, 5, 6].filter((n) => ["done", "approved"].includes(p.agg[String(n)])).length;
+  $("#stepper").style.setProperty("--progress", Math.max(0, Math.min(1, (reached - 1) / 5)));
 
+  const trackChips = tracks.map((t) => `<span class="chip">${esc(t.slug)} · ${esc(t.model || "manual")}</span>`).join("");
   $("#project-summary").innerHTML = `
-    <span><strong>${count("approved")}</strong> aprovados</span>
-    <span><strong>${doneCount}</strong> de ${agents.length} concluídos</span>
+    <div class="track-chips">${trackChips}</div>
+    <span><strong>${count("approved")}</strong> aprovadas</span>
+    <span><strong>${concluded}</strong> de ${cells.length} saídas concluídas</span>
     <span><strong>${count("running")}</strong> em execução</span>
     <span><strong>${count("error")}</strong> com erro</span>`;
 
-  // run button
   const runBtn = $("#project-run");
-  runBtn.disabled = anyRunning || !LOCAL_AI_OK();
-  runBtn.textContent = anyRunning ? "Executando…" : "▶ Executar pipeline";
-  runBtn.title = LOCAL_AI_OK() ? "" : "Adicione uma chave em Chaves de API";
+  runBtn.disabled = anyRunning || !state.aiConfigured;
+  runBtn.textContent = anyRunning ? "Executando…" : `▶ Executar em ${tracks.length} provedor${tracks.length === 1 ? "" : "es"}`;
+  runBtn.title = state.aiConfigured ? "Cada provedor roda os agentes ativos em paralelo" : "Adicione uma chave em Chaves de API";
 
   const notice = $("#project-notice");
-  if (!LOCAL_AI_OK()) {
+  if (!state.aiConfigured) {
     notice.className = "notice warn";
-    notice.innerHTML = `Execução automática desativada. Adicione uma chave em <a href="#/keys">Chaves de API</a> para os agentes rodarem sozinhos. Você ainda pode usar "Gerar prompt".`;
+    notice.innerHTML = `Execução automática desativada. Adicione uma chave em <a href="#/keys">Chaves de API</a>. Enquanto isso, use "Prompt" e cole as saídas manualmente.`;
+  } else if (tracks.length > 1) {
+    notice.className = "notice ok";
+    notice.innerHTML = `Cada provedor percorre o mesmo fluxo com o próprio modelo. Compare as colunas e marque como <strong>Aprovado</strong> a saída que preferir.`;
   } else {
     notice.className = "notice hidden";
     notice.innerHTML = "";
@@ -264,70 +281,88 @@ function renderProject() {
 
   // cards (keep cards with unsaved edits untouched while polling)
   const container = $("#agent-cards");
-  if (!container.dataset.project || container.dataset.project !== p.id) {
+  if (container.dataset.project !== p.id) {
     container.innerHTML = "";
     container.dataset.project = p.id;
   }
-  agents.forEach((a) => {
-    const existing = container.querySelector(`[data-card="${a.n}"]`);
-    if (existing && state.dirty.has(a.n)) {
-      // user is editing this output: only refresh the status pill
-      const pill = existing.querySelector(".pill");
-      if (pill) { pill.className = `pill ${a.status}`; pill.textContent = STATUS_LABEL[a.status]; }
+  [1, 2, 3, 4, 5, 6].forEach((n) => {
+    const existing = container.querySelector(`[data-card="${n}"]`);
+    const hasEdits = [...state.dirty].some((k) => k.startsWith(`${n}|`));
+    if (existing && hasEdits) {
+      updatePills(existing, n, tracks);
       return;
     }
-    const html = agentCardHtml(a);
+    const html = agentCardHtml(p, n, tracks, enabled);
     if (existing) existing.outerHTML = html;
     else container.insertAdjacentHTML("beforeend", html);
   });
-  $$(`[data-card]`, container).forEach((el) => {
-    if (!agents.some((a) => String(a.n) === el.dataset.card)) el.remove();
+}
+
+function updatePills(card, n, tracks) {
+  tracks.forEach((t) => {
+    const a = t.agents[String(n)];
+    const pill = card.querySelector(`[data-pill="${n}|${t.slug}"]`);
+    if (pill) { pill.className = `pill ${a.status}`; pill.textContent = STATUS_LABEL[a.status]; }
   });
 }
 
-function LOCAL_AI_OK() {
-  return !!(state.aiConfigured);
-}
-
-function agentCardHtml(a) {
-  const info = AGENT_INFO[a.n] || {};
-  const open = state.open.has(a.n);
+function trackColumnHtml(n, t) {
+  const a = t.agents[String(n)];
+  const key = `${n}|${t.slug}`;
   return `
-  <article class="card agent-card status-${esc(a.status)} ${open ? "open" : ""}" data-card="${a.n}">
-    <button class="agent-head" data-toggle="${a.n}" aria-expanded="${open}">
-      <span class="badge">${a.n}</span>
-      <span class="agent-title"><strong>${esc(info.name || `Agente ${a.n}`)}</strong><span>${esc(info.role || "")}</span></span>
-      <span class="pill ${esc(a.status)}">${esc(STATUS_LABEL[a.status])}</span>
-      <span class="chev">›</span>
-    </button>
-    <div class="agent-body ${open ? "" : "hidden"}">
-      ${a.error ? `<div class="error-box">${esc(a.error)}</div>` : ""}
-      <div class="row" style="margin-top:0">
-        <div class="actions">
-          <button class="btn ghost small" data-prompt="${a.n}">Gerar prompt</button>
-          <button class="btn ghost small" data-run="${a.n}" ${!state.aiConfigured || hasRunning() ? "disabled" : ""}>Executar daqui</button>
-        </div>
-        <div class="actions">
-          <button class="btn ghost small" data-copy="${a.n}" ${a.output ? "" : "disabled"}>Copiar saída</button>
-        </div>
+    <div class="track-col">
+      <div class="track-head">
+        <div><strong>${esc(t.slug)}</strong><span class="muted small">${esc(t.model || "manual")}</span></div>
+        <span class="pill ${esc(a.status)}" data-pill="${esc(key)}">${esc(STATUS_LABEL[a.status])}</span>
       </div>
-      <textarea data-out="${a.n}" spellcheck="false" placeholder="A saída do agente aparece aqui. Você também pode colar uma saída feita manualmente.">${esc(a.output)}</textarea>
+      ${a.error ? `<div class="error-box">${esc(a.error)}</div>` : ""}
+      <textarea data-out="${esc(key)}" spellcheck="false" placeholder="A saída deste provedor aparece aqui. Também é possível colar uma saída feita manualmente.">${esc(a.output)}</textarea>
       <div class="row">
-        <label style="flex-direction:row;align-items:center;gap:8px">Status
-          <select data-st="${a.n}">
+        <div class="actions">
+          <button class="btn ghost small" data-prompt="${esc(key)}">Prompt</button>
+          <button class="btn ghost small" data-copy="${esc(key)}" ${a.output ? "" : "disabled"}>Copiar</button>
+        </div>
+        <div class="actions">
+          <select data-st="${esc(key)}">
             <option value="done" ${a.status === "done" ? "selected" : ""}>Concluído</option>
             <option value="approved" ${a.status === "approved" ? "selected" : ""}>Aprovado</option>
             <option value="pending" ${a.status === "pending" ? "selected" : ""}>Pendente</option>
           </select>
-        </label>
-        <button class="btn primary small" data-save="${a.n}">Salvar saída</button>
+          <button class="btn primary small" data-save="${esc(key)}">Salvar</button>
+        </div>
       </div>
+    </div>`;
+}
+
+function agentCardHtml(p, n, tracks, enabled) {
+  const info = AGENT_INFO[n] || {};
+  const off = !enabled.includes(n);
+  const open = state.open.has(n);
+  const agg = p.agg[String(n)];
+  const runDisabled = !state.aiConfigured || hasRunning() ? "disabled" : "";
+  return `
+  <article class="card agent-card status-${esc(agg)} ${open ? "open" : ""}" data-card="${n}">
+    <button class="agent-head" data-toggle="${n}" aria-expanded="${open}">
+      <span class="badge ${off ? "alt" : ""}">${n}</span>
+      <span class="agent-title"><strong>${esc(info.name || `Agente ${n}`)}</strong><span>${esc(info.role || "")}</span></span>
+      <span class="pill ${esc(agg)}" data-agg="${n}">${off ? "Desativado" : esc(STATUS_LABEL[agg])}</span>
+      <span class="chev">›</span>
+    </button>
+    <div class="agent-body ${open ? "" : "hidden"}">
+      <div class="row" style="margin-top:0">
+        <div class="actions">
+          <button class="btn ghost small" data-enable="${n}">${off ? "Ativar este agente" : "Desativar nesta execução"}</button>
+          ${off ? "" : `<button class="btn ghost small" data-run="${n}" ${runDisabled}>Executar daqui (todos os provedores)</button>`}
+        </div>
+      </div>
+      ${off ? `<p class="muted small" style="margin-top:10px">Desativado: não é executado. Ative para incluí-lo nas próximas execuções.</p>` : ""}
+      <div class="tracks-grid">${tracks.map((t) => trackColumnHtml(n, t)).join("")}</div>
     </div>
   </article>`;
 }
 
 function hasRunning() {
-  return !!state.project && Object.values(state.project.agents).some((a) => a.status === "running");
+  return !!state.project && trackList(state.project).some((t) => Object.values(t.agents).some((a) => a.status === "running"));
 }
 
 function stopPolling() {
@@ -365,35 +400,47 @@ $("#view-project-detail").addEventListener("click", async (e) => {
     card.classList.toggle("open", state.open.has(n));
     $(".agent-body", card).classList.toggle("hidden", !state.open.has(n));
     t.setAttribute("aria-expanded", state.open.has(n));
-  } else if (t.dataset.save) {
-    const n = t.dataset.save;
-    const content = $(`[data-out="${n}"]`).value;
-    const status = $(`[data-st="${n}"]`).value;
+  } else if (t.dataset.enable) {
+    const n = Number(t.dataset.enable);
+    const current = enabledList(p);
+    const next = current.includes(n) ? current.filter((x) => x !== n) : [...current, n];
+    if (!next.length) return toast("Mantenha pelo menos um agente ativo", true);
     try {
-      state.project = await api("PUT", `/api/projects/${p.id}/agents/${n}`, { content, status });
-      state.dirty.delete(Number(n));
-      toast(`Agente ${n} salvo`);
+      state.project = await api("PUT", `/api/projects/${p.id}`, { enabled_agents: next });
+      renderProject();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  } else if (t.dataset.save) {
+    const [n, slug] = t.dataset.save.split("|");
+    const content = $(`[data-out="${n}|${slug}"]`).value;
+    const status = $(`[data-st="${n}|${slug}"]`).value;
+    try {
+      state.project = await api("PUT", `/api/projects/${p.id}/tracks/${encodeURIComponent(slug)}/agents/${n}`, { content, status });
+      state.dirty.delete(`${n}|${slug}`);
+      toast(`Agente ${n} · ${slug} salvo`);
       renderProject();
     } catch (err) {
       toast(err.message, true);
     }
   } else if (t.dataset.prompt) {
-    const n = t.dataset.prompt;
+    const [n, slug] = t.dataset.prompt.split("|");
     try {
-      const { prompt } = await api("GET", `/api/projects/${p.id}/prompt/${n}`);
-      openModal(`Prompt — Agente ${n}`, "Cole no seu agente (ex.: Claude Code) e depois cole a saída em \"Saída\".", prompt);
+      const { prompt } = await api("GET", `/api/projects/${p.id}/prompt/${n}?track=${encodeURIComponent(slug)}`);
+      openModal(`Prompt — Agente ${n} · ${slug}`, "Cole no seu agente (ex.: Claude Code) e depois cole a saída na coluna deste provedor.", prompt);
     } catch (err) {
       toast(err.message, true);
     }
   } else if (t.dataset.run) {
     await runPipeline(Number(t.dataset.run));
   } else if (t.dataset.copy) {
-    await copyText(p.agents[t.dataset.copy].output || "");
+    const [n, slug] = t.dataset.copy.split("|");
+    await copyText(p.tracks[slug].agents[n].output || "");
   }
 });
 
 $("#view-project-detail").addEventListener("input", (e) => {
-  if (e.target.matches("textarea[data-out]")) state.dirty.add(Number(e.target.dataset.out));
+  if (e.target.matches("textarea[data-out]")) state.dirty.add(e.target.dataset.out);
 });
 
 async function copyText(text) {
@@ -580,7 +627,10 @@ $("#provider-grid").addEventListener("click", async (e) => {
       try {
         const r = await api("POST", `/api/settings/providers/${slug}/test`, {});
         if (r.ok) showResult(true, `Conexão OK · modelo ${r.model}\nResposta: ${r.reply}`);
-        else showResult(false, r.error);
+        else if (r.key_accepted) {
+          result.className = "test-result warn";
+          result.textContent = `${r.error}\nModelo: ${r.model}`;
+        } else showResult(false, r.error);
       } finally {
         btn.disabled = false;
         btn.textContent = "Testar conexão";

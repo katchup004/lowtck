@@ -85,6 +85,18 @@
             <label class="span-2">Concorrentes conhecidos<textarea name="competitors" rows="2"></textarea></label>
           </div>
         </fieldset>
+        <fieldset>
+          <legend>Agentes ativos</legend>
+          <p class="muted small">Cada provedor configurado roda os agentes marcados, em paralelo, e gera a sua própria análise. O Roteirista e o Construtor de página vêm desligados: os provedores gratuitos recusam esse volume (erro 503).</p>
+          <div class="agent-picks">
+            <label class="pick"><input type="checkbox" name="enabled" value="1" checked> 1 · Analista de Mercado</label>
+            <label class="pick"><input type="checkbox" name="enabled" value="2" checked> 2 · Copywriter de Produto</label>
+            <label class="pick"><input type="checkbox" name="enabled" value="3"> 3 · Roteirista & Copy de Vendas</label>
+            <label class="pick"><input type="checkbox" name="enabled" value="4"> 4 · Construtor de Página</label>
+            <label class="pick"><input type="checkbox" name="enabled" value="5" checked> 5 · Diretor de Criativos</label>
+            <label class="pick"><input type="checkbox" name="enabled" value="6" checked> 6 · Estrategista de Tráfego</label>
+          </div>
+        </fieldset>
         <div class="form-actions">
           <a class="btn ghost" id="form-cancel" href="#/projects">Cancelar</a>
           <button class="btn primary" type="submit" id="form-submit">Criar projeto</button>
