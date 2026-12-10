@@ -519,6 +519,45 @@ class LLMConfigTests(unittest.TestCase):
         self.assertEqual(calls, ["groq", "openrouter"])
         self.assertEqual(sleeps, [])
 
+    def test_transient_503_retries_then_succeeds(self):
+        import llm
+        calls, sleeps = [], []
+
+        def fake_call(cfg, system, user, timeout):
+            calls.append(cfg["name"])
+            if len(calls) < 3:
+                raise llm.LLMError('HTTP 503: {"type":"Overloaded"}')
+            return "ok-depois-do-503"
+
+        orig_call, orig_sleep = llm._call, llm._sleep
+        llm._call, llm._sleep = fake_call, sleeps.append
+        try:
+            out = llm.complete([{"name": "nvidia"}, {"name": "groq"}], "s", "u")
+        finally:
+            llm._call, llm._sleep = orig_call, orig_sleep
+        self.assertEqual(out, "ok-depois-do-503")
+        self.assertEqual(calls, ["nvidia", "nvidia", "nvidia"])
+        self.assertEqual(sleeps, [5, 15])
+
+    def test_persistent_503_fails_over(self):
+        import llm
+        calls = []
+
+        def fake_call(cfg, system, user, timeout):
+            calls.append(cfg["name"])
+            if cfg["name"] == "nvidia":
+                raise llm.LLMError("HTTP 503: Overloaded")
+            return "do-groq"
+
+        orig_call, orig_sleep = llm._call, llm._sleep
+        llm._call, llm._sleep = fake_call, (lambda s: None)
+        try:
+            out = llm.complete([{"name": "nvidia"}, {"name": "groq"}], "s", "u")
+        finally:
+            llm._call, llm._sleep = orig_call, orig_sleep
+        self.assertEqual(out, "do-groq")
+        self.assertEqual(calls, ["nvidia", "nvidia", "nvidia", "groq"])
+
     def test_complete_reports_all_failures(self):
         import llm
         orig = llm._call

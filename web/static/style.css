@@ -233,6 +233,7 @@ legend { font-weight: 700; margin-bottom: 12px; color: var(--accent); font-size:
 .provider .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .test-result { font-size: 13px; border-radius: 10px; padding: 9px 11px; }
 .test-result.ok { background: #0f2620; color: #86efac; border: 1px solid #1d4d3c; }
+.test-result.warn { background: #2a2010; color: #ffd98a; border: 1px solid #5a4212; white-space: pre-wrap; }
 .test-result.fail { background: #2a1414; color: #fca5a5; border: 1px solid #5a2424; white-space: pre-wrap; word-break: break-word; }
 
 /* ---------- modal & toast ---------- */

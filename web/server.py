@@ -514,7 +514,14 @@ def test_provider(slug):
     try:
         reply = llm._call({**cfg, "max_tokens": 16}, "Responda apenas com a palavra OK.", "Diga OK.", 60)
     except llm.LLMError as exc:
-        return {"ok": False, "error": str(exc), "model": cfg["model"]}
+        message = str(exc)
+        if llm.is_transient(message):
+            # The request reached the provider, so the key was accepted: it is busy, not invalid.
+            return {"ok": False, "key_accepted": True, "model": cfg["model"],
+                    "error": "Chave aceita, mas o provedor está sobrecarregado agora (erro temporário do servidor). "
+                             "Aguarde alguns minutos e teste de novo. O sistema também tenta outros provedores automaticamente.",
+                    "detail": message[:300]}
+        return {"ok": False, "error": message, "model": cfg["model"]}
     return {"ok": True, "reply": reply.strip()[:120], "model": cfg["model"]}
 
 

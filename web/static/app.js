@@ -580,7 +580,10 @@ $("#provider-grid").addEventListener("click", async (e) => {
       try {
         const r = await api("POST", `/api/settings/providers/${slug}/test`, {});
         if (r.ok) showResult(true, `Conexão OK · modelo ${r.model}\nResposta: ${r.reply}`);
-        else showResult(false, r.error);
+        else if (r.key_accepted) {
+          result.className = "test-result warn";
+          result.textContent = `${r.error}\nModelo: ${r.model}`;
+        } else showResult(false, r.error);
       } finally {
         btn.disabled = false;
         btn.textContent = "Testar conexão";
