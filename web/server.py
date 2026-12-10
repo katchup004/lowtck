@@ -15,6 +15,7 @@ Features
   mark it as done/approved. Outputs are stored under ``data/projects``.
 """
 import argparse
+import copy
 import json
 import os
 import re
@@ -28,6 +29,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 import llm
+from store import JsonFile
 
 REPO = Path(__file__).resolve().parent.parent
 SKILL_FILE = Path(os.environ.get("SKILL_FILE", REPO / "arquiteto-de-ofertas.md"))
@@ -159,32 +161,45 @@ def backup_skill(text):
 
 
 # ---------------------------------------------------------------------------
-# Projects
+# Storage: projects and settings live in JSON files under data/
 # ---------------------------------------------------------------------------
 
-def projects_dir():
-    return DATA_DIR / "projects"
+PROJECTS_DB = JsonFile(DATA_DIR / "projects.json", {"version": 1, "projects": {}})
+SETTINGS = JsonFile(DATA_DIR / "settings.json", {"keys": {}, "models": {}}, private=True)
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 
 
-def _project_path(project_id):
+def _check_id(project_id):
     if not _ID_RE.match(project_id or ""):
         raise ValueError("invalid project id")
-    return projects_dir() / project_id
+    return project_id
 
 
-def _load_project(project_id):
-    path = _project_path(project_id) / "project.json"
-    if not path.exists():
-        return None
-    return json.loads(path.read_text(encoding="utf-8"))
+def migrate_legacy_projects():
+    """Import projects saved by the first version (data/projects/<id>/project.json)."""
+    legacy = DATA_DIR / "projects"
+    if not legacy.is_dir():
+        return 0
+    imported = 0
 
+    def mutate(db):
+        nonlocal imported
+        for folder in sorted(legacy.iterdir()):
+            meta = folder / "project.json"
+            if not (_ID_RE.match(folder.name) and meta.exists()):
+                continue
+            project = json.loads(meta.read_text(encoding="utf-8"))
+            for n, state in project.get("agents", {}).items():
+                out = folder / f"agent-{n}.md"
+                state["output"] = out.read_text(encoding="utf-8") if out.exists() else ""
+                state.setdefault("error", None)
+            db["projects"].setdefault(project["id"], project)
+            imported += 1
 
-def _save_project(project):
-    folder = _project_path(project["id"])
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "project.json").write_text(
-        json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    PROJECTS_DB.update(mutate)
+    if imported:
+        legacy.rename(DATA_DIR / "projects_migrated")
+    return imported
 
 
 def _agent_numbers():
@@ -197,28 +212,15 @@ def create_project(data):
         raise ValueError("name is required")
     inputs = {f: str(data.get(f, "")).strip() for f in PROJECT_FIELDS}
     inputs["name"] = name
-    project_id = f"{slugify(name)[:40]}-{secrets.token_hex(3)}"
     project = {
-        "id": project_id,
+        "id": f"{slugify(name)[:40]}-{secrets.token_hex(3)}",
         "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "inputs": inputs,
-        "agents": {str(n): {"status": "pending"} for n in _agent_numbers()},
+        "agents": {str(n): {"status": "pending", "output": "", "error": None, "updated": None}
+                   for n in _agent_numbers()},
     }
-    with _lock:
-        _save_project(project)
+    PROJECTS_DB.update(lambda db: db["projects"].__setitem__(project["id"], project))
     return project
-
-
-def list_projects():
-    root = projects_dir()
-    if not root.exists():
-        return []
-    out = []
-    for folder in sorted(root.iterdir()):
-        project = _load_project(folder.name) if _ID_RE.match(folder.name) else None
-        if project:
-            out.append(project_summary(project))
-    return out
 
 
 def project_summary(project):
@@ -226,25 +228,31 @@ def project_summary(project):
     return {
         "id": project["id"],
         "name": project["inputs"]["name"],
+        "niche": project["inputs"].get("niche", ""),
         "created": project["created"],
         "approved": sum(1 for a in agents.values() if a["status"] == "approved"),
+        "done": sum(1 for a in agents.values() if a["status"] in ("done", "approved")),
         "total": len(agents),
+        "statuses": [agents[k]["status"] for k in sorted(agents, key=int)],
     }
 
 
+def list_projects():
+    projects = PROJECTS_DB.read()["projects"].values()
+    return [project_summary(p) for p in sorted(projects, key=lambda p: p["created"], reverse=True)]
+
+
 def get_project(project_id):
-    project = _load_project(project_id)
-    if project is None:
-        return None
-    for n, state in project["agents"].items():
-        out = _project_path(project_id) / f"agent-{n}.md"
-        state["output"] = out.read_text(encoding="utf-8") if out.exists() else ""
-    return project
+    _check_id(project_id)
+    project = PROJECTS_DB.read()["projects"].get(project_id)
+    return copy.deepcopy(project) if project else None
 
 
 def update_project(project_id, data):
-    with _lock:
-        project = _load_project(project_id)
+    _check_id(project_id)
+
+    def mutate(db):
+        project = db["projects"].get(project_id)
         if project is None:
             return None
         for field in PROJECT_FIELDS:
@@ -252,34 +260,42 @@ def update_project(project_id, data):
                 project["inputs"][field] = str(data[field]).strip()
         if not project["inputs"].get("name"):
             raise ValueError("name is required")
-        _save_project(project)
+        return True
+
+    if PROJECTS_DB.update(mutate) is None:
+        return None
     return get_project(project_id)
 
 
 def delete_project(project_id):
-    with _lock:
-        folder = _project_path(project_id)
-        if not folder.exists():
-            return False
-        shutil.rmtree(folder)
-    return True
+    _check_id(project_id)
+
+    def mutate(db):
+        return db["projects"].pop(project_id, None) is not None
+
+    return PROJECTS_DB.update(mutate)
 
 
 def save_agent_output(project_id, number, content, status):
+    _check_id(project_id)
     if status not in STATUSES:
         raise ValueError("invalid status")
-    with _lock:
-        project = _load_project(project_id)
+    key = str(int(number))
+
+    def mutate(db):
+        project = db["projects"].get(project_id)
         if project is None:
-            return None
-        key = str(int(number))
+            return False
         if key not in project["agents"]:
             raise ValueError("unknown agent")
-        folder = _project_path(project_id)
-        (folder / f"agent-{key}.md").write_text(content, encoding="utf-8")
-        project["agents"][key]["status"] = status
-        project["agents"][key]["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-        _save_project(project)
+        project["agents"][key].update(
+            output=content, status=status, error=None,
+            updated=time.strftime("%Y-%m-%dT%H:%M:%S"),
+        )
+        return True
+
+    if not PROJECTS_DB.update(mutate):
+        return None
     return get_project(project_id)
 
 
@@ -342,12 +358,12 @@ def build_prompt(project_id, number):
 
 
 def _set_agent_state(project_id, key, **fields):
-    with _lock:
-        project = _load_project(project_id)
-        if project is None:
-            return
-        project["agents"][key].update(fields)
-        _save_project(project)
+    def mutate(db):
+        project = db["projects"].get(project_id)
+        if project is not None:
+            project["agents"][key].update(fields)
+
+    PROJECTS_DB.update(mutate)
 
 
 def _run_pipeline(project_id, start):
@@ -365,11 +381,8 @@ def _run_pipeline(project_id, start):
             except (llm.LLMError, ValueError) as exc:
                 _set_agent_state(project_id, key, status="error", error=str(exc))
                 return
-            with _lock:
-                folder = _project_path(project_id)
-                (folder / f"agent-{key}.md").write_text(text, encoding="utf-8")
             _set_agent_state(
-                project_id, key, status="done", error=None,
+                project_id, key, status="done", error=None, output=text,
                 updated=time.strftime("%Y-%m-%dT%H:%M:%S"),
             )
     finally:
@@ -380,8 +393,8 @@ def _run_pipeline(project_id, start):
 def start_pipeline(project_id, start=1):
     """Run agents ``start``..6 in the background. Returns (started, reason)."""
     if LLM_CONFIG is None:
-        return False, "provedor de IA não configurado (veja ARQ_PROVIDER no README)"
-    if _load_project(project_id) is None:
+        return False, "provedor de IA não configurado — adicione uma chave na aba Chaves de API"
+    if get_project(project_id) is None:
         raise KeyError("project not found")
     start = int(start)
     if not 1 <= start <= 6:
@@ -396,20 +409,113 @@ def start_pipeline(project_id, start=1):
 
 def reset_stale_runs():
     """After a restart nothing is really running: clear 'running' markers."""
-    root = projects_dir()
-    if not root.exists():
-        return
-    for folder in root.iterdir():
-        project = _load_project(folder.name) if _ID_RE.match(folder.name) else None
-        if not project:
-            continue
-        changed = False
-        for state in project["agents"].values():
-            if state["status"] == "running":
-                state["status"] = "pending"
-                changed = True
-        if changed:
-            _save_project(project)
+    def mutate(db):
+        for project in db["projects"].values():
+            for state in project["agents"].values():
+                if state["status"] == "running":
+                    state["status"] = "pending"
+
+    PROJECTS_DB.update(mutate)
+
+
+# ---------------------------------------------------------------------------
+# Provider settings (API keys entered in the interface)
+# ---------------------------------------------------------------------------
+
+def mask_key(value):
+    if not value:
+        return ""
+    return "••••" + value[-4:] if len(value) > 8 else "••••"
+
+
+def effective_env(settings=None):
+    """os.environ overlaid with keys/models saved in the interface (interface wins)."""
+    stored = SETTINGS.read() if settings is None else settings
+    env = dict(os.environ)
+    env.update({k: v for k, v in stored.get("keys", {}).items() if v})
+    for slug, model in stored.get("models", {}).items():
+        if model:
+            env[llm.model_env_name(slug)] = model
+    return env
+
+
+def refresh_llm_config():
+    """Rebuild the provider chain from the current keys (called after changes)."""
+    global LLM_CONFIG
+    LLM_CONFIG = llm.load_config(effective_env())
+    return LLM_CONFIG
+
+
+def _catalog_entry(slug):
+    for item in llm.provider_catalog():
+        if item["slug"] == slug:
+            return item
+    raise KeyError("provider not found")
+
+
+def provider_status():
+    stored = SETTINGS.read()
+    env = effective_env(stored)
+    items = []
+    for item in llm.provider_catalog():
+        slug, key_env = item["slug"], item["key_env"]
+        from_ui = bool(stored.get("keys", {}).get(key_env))
+        from_env = bool(os.environ.get(key_env))
+        value = env.get(key_env, "")
+        items.append({
+            "slug": slug,
+            "name": item["name"],
+            "key_env": key_env,
+            "builtin": item["builtin"],
+            "api_key_url": item["api_key_url"],
+            "free_models": item["free_models"],
+            "base_url": item["base_url"],
+            "default_model": item["default_model"],
+            "model": stored.get("models", {}).get(slug, ""),
+            "configured": bool(value),
+            "masked_key": mask_key(value),
+            "source": "interface" if from_ui else (".env/ambiente" if from_env else None),
+        })
+    return items
+
+
+def save_provider_settings(slug, data):
+    item = _catalog_entry(slug)
+
+    def mutate(stored):
+        keys = stored.setdefault("keys", {})
+        models = stored.setdefault("models", {})
+        if data.get("clear_key"):
+            keys.pop(item["key_env"], None)
+        elif data.get("api_key"):
+            value = str(data["api_key"]).strip()
+            if len(value) < 8 or any(c.isspace() for c in value):
+                raise ValueError("chave inválida: cole a chave completa, sem espaços")
+            keys[item["key_env"]] = value
+        if "model" in data:
+            model = str(data.get("model") or "").strip()
+            if model:
+                models[slug] = model
+            else:
+                models.pop(slug, None)
+
+    SETTINGS.update(mutate)
+    refresh_llm_config()
+    return next(p for p in provider_status() if p["slug"] == slug)
+
+
+def test_provider(slug):
+    """Send a tiny request with the saved key to check that it works."""
+    _catalog_entry(slug)
+    try:
+        cfg = llm.resolve_provider(slug, effective_env(), single=True)
+    except llm.LLMError as exc:
+        return {"ok": False, "error": str(exc)}
+    try:
+        reply = llm._call({**cfg, "max_tokens": 16}, "Responda apenas com a palavra OK.", "Diga OK.", 60)
+    except llm.LLMError as exc:
+        return {"ok": False, "error": str(exc), "model": cfg["model"]}
+    return {"ok": True, "reply": reply.strip()[:120], "model": cfg["model"]}
 
 
 # ---------------------------------------------------------------------------
@@ -449,6 +555,19 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("expected a JSON object")
         return data
 
+    def _require_local(self):
+        """Key changes are only accepted when the page was opened on this machine.
+
+        The preview URL is public; its Host header is not localhost, so it is refused.
+        """
+        host = (self.headers.get("Host") or "").strip()
+        if host.startswith("["):
+            name = host[: host.find("]") + 1]
+        else:
+            name = host.split(":")[0]
+        if name.lower() not in LOCAL_HOSTS:
+            raise PermissionError("Para alterar chaves, abra o gerenciador em http://localhost:<porta> neste computador.")
+
     def _static(self, rel):
         target = (STATIC_DIR / rel).resolve()
         if STATIC_DIR.resolve() not in target.parents or not target.is_file():
@@ -468,6 +587,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static("index.html")
             if path.startswith("/static/"):
                 return self._static(path[len("/static/"):])
+            if path == "/api/settings/providers":
+                return self._json(200, {"providers": provider_status()})
             if path == "/api/config":
                 return self._json(200, llm.public_config(LLM_CONFIG))
             if path == "/api/health":
@@ -491,12 +612,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self._error(404, "project not found")
                 return self._json(200, {"prompt": prompt})
             return self._error(404, "not found")
-        except (ValueError, KeyError) as exc:
+        except PermissionError as exc:
+            return self._error(403, str(exc))
+        except KeyError:
+            return self._error(404, "not found")
+        except ValueError as exc:
             return self._error(400, str(exc))
 
     def do_POST(self):
         path = unquote(urlparse(self.path).path)
         try:
+            m = re.fullmatch(r"/api/settings/providers/([a-z0-9_-]+)/test", path)
+            if m:
+                self._require_local()
+                return self._json(200, test_provider(m.group(1)))
             if path == "/api/projects":
                 project = create_project(self._body())
                 started, reason = start_pipeline(project["id"], 1)
@@ -508,8 +637,10 @@ class Handler(BaseHTTPRequestHandler):
                 started, reason = start_pipeline(m.group(1), body.get("from", 1))
                 return self._json(202 if started else 409, {"started": started, "reason": reason})
             return self._error(404, "not found")
+        except PermissionError as exc:
+            return self._error(403, str(exc))
         except KeyError:
-            return self._error(404, "project not found")
+            return self._error(404, "not found")
         except (ValueError, json.JSONDecodeError) as exc:
             return self._error(400, str(exc))
 
@@ -523,6 +654,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._error(400, "body must be a string")
                 sec = update_section(m.group(1), body["body"])
                 return self._json(200, sec) if sec else self._error(404, "section not found")
+            m = re.fullmatch(r"/api/settings/providers/([a-z0-9_-]+)", path)
+            if m:
+                self._require_local()
+                return self._json(200, save_provider_settings(m.group(1), self._body()))
             m = re.fullmatch(r"/api/projects/([a-z0-9-]+)", path)
             if m:
                 project = update_project(m.group(1), self._body())
@@ -536,7 +671,11 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return self._json(200, project) if project else self._error(404, "project not found")
             return self._error(404, "not found")
-        except (ValueError, KeyError, json.JSONDecodeError) as exc:
+        except PermissionError as exc:
+            return self._error(403, str(exc))
+        except KeyError:
+            return self._error(404, "not found")
+        except (ValueError, json.JSONDecodeError) as exc:
             return self._error(400, str(exc))
 
     def do_DELETE(self):
@@ -560,7 +699,10 @@ def main():
     loaded = llm.load_dotenv(REPO / ".env")
     if loaded:
         print(f"Variáveis carregadas de .env: {', '.join(loaded)}")
-    LLM_CONFIG = llm.load_config()
+    migrated = migrate_legacy_projects()
+    if migrated:
+        print(f"{migrated} projeto(s) importado(s) para data/projects.json")
+    refresh_llm_config()
     reset_stale_runs()
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Arquiteto de Ofertas — gerenciador em http://{args.host}:{args.port}")

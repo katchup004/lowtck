@@ -371,26 +371,43 @@ Criado com Claude Code por Anthropic.
 
 ## Gerenciador web dos agentes (este repositório)
 
-Interface web local, sem dependências externas (apenas Python 3.8+), para gerenciar os agentes do arquivo `arquiteto-de-ofertas.md`:
+Interface web local, sem dependências externas (apenas Python 3.8+):
 
 ```bash
-python3 web/server.py --port 8000
+python3 web/server.py --host 127.0.0.1 --port 8000
 # abra http://localhost:8000
 ```
 
-- **Agentes:** lista os 6 agentes e as seções do sistema; edite o texto de qualquer uma delas. Cada salvamento gera um backup em `data/backups/`.
-- **Projetos:** crie um projeto com os inputs do Arquiteto de Ofertas, gere o prompt de cada agente (já incluindo os princípios centrais e as saídas aprovadas dos agentes anteriores), cole a saída de volta e marque como concluída ou aprovada.
-- **Execução automática:** ao criar um projeto, os 6 agentes rodam em sequência em segundo plano, cada um usando os inputs do projeto e as saídas dos anteriores. Acompanhe o status na tela (Executando / Concluído / Erro); é possível reexecutar a partir de qualquer agente. Para ativar, configure antes de iniciar o servidor:
+### Telas
 
-```bash
-export ARQ_PROVIDER=anthropic        # ou openai (qualquer API compatível com OpenAI, via ARQ_BASE_URL)
-export ARQ_API_KEY=...               # ou ANTHROPIC_API_KEY / OPENAI_API_KEY
-export ARQ_MODEL=<nome-do-modelo>    # obrigatório
-python3 web/server.py --port 8000
-```
+- **Projetos:** cria projetos com os dados do produto, mostra o pipeline dos 6 agentes em etapas, executa tudo automaticamente (ou um agente por vez), permite editar as saídas e marcar cada etapa como concluída ou aprovada.
+- **Agentes:** edita as instruções dos 6 agentes e das seções gerais. Cada salvamento gera um backup em `data/backups/`.
+- **Chaves de API:** cole a chave de cada provedor, veja só os últimos 4 caracteres, troque ou remova a chave e teste a conexão. Você não precisa editar arquivos.
 
-  Sem essas variáveis o gerenciador funciona no modo manual ("Gerar prompt"). Os agentes não têm acesso à web durante a execução automática: pesquisas de mercado viram estimativas marcadas como `[a validar]`.
-- Os dados ficam em `data/` (ignorado pelo Git).
+### Onde ficam os dados
+
+Tudo fica no seu computador, na pasta `data/` (ignorada pelo Git):
+
+| Arquivo | Conteúdo |
+|---|---|
+| `data/projects.json` | todos os projetos, seus inputs, status e as saídas de cada agente |
+| `data/settings.json` | chaves de API e modelos escolhidos (permissão 600 onde o sistema suporta) |
+| `data/backups/` | cópias da skill antes de cada edição |
+
+Projetos criados pela versão anterior (pastas em `data/projects/`) são importados automaticamente na primeira inicialização e a pasta antiga é renomeada para `data/projects_migrated/`.
+
+### Segurança das chaves
+
+- Chaves só podem ser **gravadas** quando a página é aberta em `localhost` neste computador. Um acesso por outro endereço (por exemplo, uma prévia pública) recebe erro 403.
+- As chaves nunca são enviadas de volta para a tela inteiras; a interface mostra só `••••1234`.
+- Se preferir, as chaves também podem ficar num arquivo `.env` na raiz (veja `.env.example`). Chaves salvas pela interface têm prioridade sobre o `.env`.
+
+### Configuração por variáveis (opcional)
+
+- `ARQ_PROVIDER`: ordem dos provedores, por exemplo `groq,openrouter`. Se vazio, usa todos os provedores com chave.
+- `ARQ_MODEL_<PROVEDOR>`: modelo de um provedor específico (a interface também grava isso na aba de chaves).
+- `ARQ_MAX_TOKENS`: limite de tokens por resposta (padrão 16000). Use um valor menor no plano gratuito.
+- `ARQ_API_KEY`, `ARQ_MODEL`, `ARQ_BASE_URL`: para `anthropic` e `openai`.
 
 Testes: `python3 -m unittest discover -s tests -v`
 
@@ -399,7 +416,9 @@ Testes: `python3 -m unittest discover -s tests -v`
 
 ## Provedores gratuitos (awesome-freellm-apis)
 
-### Configuração em um lugar só (recomendado)
+### Configuração pelo arquivo `.env` (alternativa)
+
+O jeito mais simples agora é colar a chave na aba **Chaves de API** do gerenciador. Se preferir arquivos:
 
 1. Copie `.env.example` para `.env` na raiz do projeto.
 2. Cole sua chave na variável do provedor (ex.: `GROQ_API_KEY=...`).
